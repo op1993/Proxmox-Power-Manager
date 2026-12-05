@@ -118,6 +118,52 @@ if [[ -n "$ctid" ]]; then
 fi
 install -m 0755 "$ROOT/scripts/ppm" /usr/local/bin/ppm
 trap - ERR
+# Retention is best-effort and must never trigger application rollback.
+log_step "Pruning old PPM update backups (keep 3)"
+prune_code="$(cat <<'PY'
+import pathlib, re, shutil, sys
+root = pathlib.Path(sys.argv[1])
+prefix = sys.argv[2]
+current = sys.argv[3]
+pattern = re.compile(re.escape(prefix) + r'[0-9]{14}')
+if not root.is_dir() or root.is_symlink():
+    raise SystemExit('Backup directory unavailable')
+candidates = sorted(
+    (p for p in root.iterdir() if pattern.fullmatch(p.name)
+     and p.is_dir() and not p.is_symlink()),
+    key=lambda p: p.name, reverse=True)
+# Always retain the backup from this update, even if the clock moved.
+keep = {current}
+for p in candidates:
+    if len(keep) >= 3:
+        break
+    keep.add(p.name)
+removed = 0
+bytes_removed = 0
+for p in candidates:
+    if p.name in keep:
+        continue
+    size = sum(f.lstat().st_blocks * 512 for f in p.rglob('*')
+               if f.is_file() and not f.is_symlink())
+    shutil.rmtree(p)
+    if prefix:
+        unit = p.with_name(p.name + '.service')
+        if unit.is_file() and not unit.is_symlink():
+            size += unit.stat().st_blocks * 512
+            unit.unlink()
+    removed += 1
+    bytes_removed += size
+print(f'Removed {removed} old backups; approximately {bytes_removed / 1048576:.1f} MiB reclaimed')
+PY
+)"
+if ! python3 -c "$prune_code" /var/backups/proxmox-power-manager "" "$stamp"; then
+  echo 'Warning: host backup cleanup incomplete' >&2
+fi
+if [[ -n "$ctid" ]]; then
+  if ! pct exec "$ctid" -- python3 -c "$prune_code" "$BASE" web-backup- "web-backup-$stamp"; then
+    echo 'Warning: web backup cleanup incomplete' >&2
+  fi
+fi
 log_step "Update finished"
 echo "Update successful. Host backup: $backup"
 if [[ -n "$ctid" ]]; then
