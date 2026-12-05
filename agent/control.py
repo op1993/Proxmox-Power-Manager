@@ -50,7 +50,27 @@ def execute(action, changes=None):
         return json.loads(proc.stdout)
     if action == 'hdd-list':
         import power_manager
-        return {'disks': power_manager.discover_hdds()}
+        disks = power_manager.discover_hdds()
+        for disk in disks:
+            disk['status'] = 'mounted'
+        configured = power_manager.load_config()['hdd_disks']
+        prepared = power_manager.hdd_state()
+        for disk in configured:
+            if any(d['device'] == disk['device'] and d['mountpoint'] == disk['mountpoint'] for d in disks):
+                continue
+            device, mountpoint = disk['device'], disk['mountpoint']
+            try:
+                power_manager.disk_identity(device)
+            except RuntimeError:
+                status = 'unavailable'
+            else:
+                if power_manager.mount_source(mountpoint):
+                    status = 'mount_mismatch'
+                else:
+                    marker = prepared.get(device)
+                    status = 'prepared' if isinstance(marker, dict) and marker.get('mountpoint') == mountpoint else 'unmounted'
+            disks.append({**disk, 'status': status})
+        return {'disks': disks}
     if action == 'hdd-start':
         if changes not in ({}, None): raise ValueError('Unexpected payload')
         import power_manager
