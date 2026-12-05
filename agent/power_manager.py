@@ -234,16 +234,20 @@ def hdd_stop(cfg):
         raise RuntimeError('Install sg3-utils on the Proxmox host')
     for disk in cfg['hdd_disks']:
         device, mountpoint = disk['device'], disk['mountpoint']
-        identity = disk_identity(device)
+        disk_identity(device)
         source = mount_source(mountpoint)
         previous = prepared.get(device)
         if previous is not None:
-            if previous != {'device_realpath': identity, 'mountpoint': mountpoint}:
+            if not isinstance(previous, dict) or previous.get('mountpoint') != mountpoint:
                 raise RuntimeError('HDD identity or mountpoint changed: ' + device)
-            if source:
-                raise RuntimeError('Previously stopped HDD is unexpectedly mounted: ' + mountpoint)
-            log.info('HDD already prepared for sleep: %s', device)
-            continue
+            if not source:
+                log.info('HDD already prepared for sleep: %s', device)
+                continue
+            # A reboot may remount a previously prepared disk. Validate it
+            # again before treating the old recovery marker as stale.
+            selected_disks({**cfg, 'hdd_disks': [disk]})
+            del prepared[device]
+            atomic_json(HDD_STATE, prepared)
         # Validate newly selected disks against the original safe discovery.
         selected_disks({**cfg, 'hdd_disks': [disk]})
         if not source:
@@ -253,7 +257,7 @@ def hdd_stop(cfg):
         if mount_source(mountpoint):
             raise RuntimeError('HDD still mounted: ' + mountpoint)
         run('sg_start', '--readonly', '--stop', device, timeout=45)
-        prepared[device] = {'device_realpath': identity, 'mountpoint': mountpoint}
+        prepared[device] = {'mountpoint': mountpoint}
         atomic_json(HDD_STATE, prepared)
         log.info('HDD safely stopped: %s (%s)', device, mountpoint)
     return {'ok': True, 'stopped': len(cfg['hdd_disks'])}
@@ -265,9 +269,9 @@ def hdd_start(cfg):
     prepared = hdd_state()
     for disk in cfg['hdd_disks']:
         device, mountpoint = disk['device'], disk['mountpoint']
-        identity = disk_identity(device)
+        disk_identity(device)
         previous = prepared.get(device)
-        if previous is not None and previous != {'device_realpath': identity, 'mountpoint': mountpoint}:
+        if previous is not None and (not isinstance(previous, dict) or previous.get('mountpoint') != mountpoint):
             raise RuntimeError('HDD identity or mountpoint changed: ' + device)
         if mount_source(mountpoint):
             # A mounted filesystem is not proof that the configured disk is
