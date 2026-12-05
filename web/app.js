@@ -203,7 +203,7 @@ function renderSettings(cfg){
         const check=document.createElement('input');check.type='checkbox';
         check.checked=selectedHdds.some(x=>x.device===disk.device&&x.mountpoint===disk.mountpoint);
         check.onchange=()=>{selectedHdds=selectedHdds.filter(x=>!(x.device===disk.device&&x.mountpoint===disk.mountpoint));if(check.checked)selectedHdds.push({device:disk.device,mountpoint:disk.mountpoint});updateSelection()};
-        line.append(check,document.createTextNode(' '+(disk.model||disk.device)+' · '+(disk.size?Math.round(disk.size/1e9)+' GB · ':'')+disk.mountpoint+(disk.unavailable?' · Не обнаружен среди смонтированных HDD':' · Смонтирован')));list.append(line);
+        line.append(check,document.createTextNode(' '+(disk.model||disk.device)+' · '+(disk.size?Math.round(disk.size/1e9)+' GB · ':'')+disk.mountpoint+(' · '+({mounted:'Смонтирован',unmounted:'Размонтирован',prepared:'Подготовлен ко сну (по записи PPM)',unavailable:'Недоступен',mount_mismatch:'Точка монтирования не подтверждена'}[disk.status]||(disk.unavailable?'Состояние не подтверждено':'Смонтирован')))));list.append(line);
       }
       if(!visibleHdds.length)list.textContent='Подходящие HDD не обнаружены';
       if(hddDiscoveryError){const note=document.createElement('p');note.textContent='Не удалось получить список HDD: '+hddDiscoveryError;list.append(note);}
