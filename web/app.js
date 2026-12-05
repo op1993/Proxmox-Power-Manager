@@ -12,6 +12,7 @@ const settingsGroups=[
   ]}
 ];
 let discoveredHdds=[];
+let hddDiscoveryError='';
 let authSettings=null;
 function renderAuthSettings(data){
   authSettings=data;
@@ -193,14 +194,19 @@ function renderSettings(cfg){
       const toggleLabel=document.createElement('label');toggleLabel.append(toggle,document.createTextNode(' Останавливать выбранные HDD автоматически'));
       const updateSelection=()=>{count.textContent='Выбрано дисков: '+selectedHdds.length;warning.textContent=toggle.checked&&!selectedHdds.length?'Выберите хотя бы один HDD, чтобы включить автоматическую остановку.':''};
       const list=document.createElement('div');
-      for(const disk of discoveredHdds){
+      const visibleHdds=[...discoveredHdds];
+      for(const disk of selectedHdds){
+        if(!visibleHdds.some(x=>x.device===disk.device&&x.mountpoint===disk.mountpoint))visibleHdds.push({...disk,unavailable:true});
+      }
+      for(const disk of visibleHdds){
         const line=document.createElement('label');
         const check=document.createElement('input');check.type='checkbox';
         check.checked=selectedHdds.some(x=>x.device===disk.device&&x.mountpoint===disk.mountpoint);
         check.onchange=()=>{selectedHdds=selectedHdds.filter(x=>!(x.device===disk.device&&x.mountpoint===disk.mountpoint));if(check.checked)selectedHdds.push({device:disk.device,mountpoint:disk.mountpoint});updateSelection()};
-        line.append(check,document.createTextNode(' '+(disk.model||disk.device)+' · '+(disk.size?Math.round(disk.size/1e9)+' GB · ':'')+disk.mountpoint));list.append(line);
+        line.append(check,document.createTextNode(' '+(disk.model||disk.device)+' · '+(disk.size?Math.round(disk.size/1e9)+' GB · ':'')+disk.mountpoint+(disk.unavailable?' · Не обнаружен среди смонтированных HDD':' · Смонтирован')));list.append(line);
       }
-      if(!discoveredHdds.length)list.textContent='Подходящие HDD не обнаружены';
+      if(!visibleHdds.length)list.textContent='Подходящие HDD не обнаружены';
+      if(hddDiscoveryError){const note=document.createElement('p');note.textContent='Не удалось получить список HDD: '+hddDiscoveryError;list.append(note);}
       details.append(count,list);toggle.addEventListener('change',updateSelection);toggleArea.append(toggleLabel,warning);details.append(toggleArea);updateSelection();
       const btn=document.createElement('button');btn.type='button';btn.textContent='Принудительно запустить HDD и смонтировать';
       btn.onclick=async()=>{btn.disabled=true;try{await request('hdd/start',{});el('message').textContent='HDD запущен и смонтирован';await refresh()}catch(e){el('message').textContent='Ошибка запуска HDD: '+e.message}finally{btn.disabled=false}};
@@ -341,7 +347,7 @@ for(const [i,name] of tabs.entries()){
 }
 function showLogin(show){el('login-panel').hidden=!show;el('dashboard').hidden=show}
 async function checkSession(){try{const s=await request('session');csrf=s.csrf||'';showLogin(!s.authenticated);el('oidc-login').hidden=!s.oidc_enabled;el('username').parentElement.hidden=!s.local_login_enabled;el('password').parentElement.hidden=!s.local_login_enabled;el('login').hidden=!s.local_login_enabled;if(s.authenticated)await refresh()}catch(e){showLogin(true);el('login-error').textContent=e.message}}
-async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(()=>({disks:[]})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];renderInfo(status);renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
+async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
 el('oidc-login').onclick=()=>{window.location.assign('/auth/oidc/start')};
 el('login').onclick=()=>busy('login',async()=>{try{const r=await request('login',{username:el('username').value,password:el('password').value});csrf=r.csrf;el('password').value='';el('login-error').textContent='';showLogin(false);await refresh()}catch(e){el('login-error').textContent=e.message}});
 el('logout').onclick=()=>busy('logout',async()=>{try{await request('logout',{})}finally{csrf='';showLogin(true)}});
