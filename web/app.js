@@ -339,8 +339,8 @@ function selectTab(name,focus=false){
 for(const [i,name] of tabs.entries()){
   el('tab-'+name).addEventListener('click',()=>selectTab(name));
   el('tab-'+name).addEventListener('keydown',event=>{
-    const next=event.key==='ArrowRight'?tabs[(i+1)%tabs.length]:
-      event.key==='ArrowLeft'?tabs[(i+tabs.length-1)%tabs.length]:
+    const next=(event.key==='ArrowRight'||event.key==='ArrowDown')?tabs[(i+1)%tabs.length]:
+      (event.key==='ArrowLeft'||event.key==='ArrowUp')?tabs[(i+tabs.length-1)%tabs.length]:
       event.key==='Home'?tabs[0]:event.key==='End'?tabs[tabs.length-1]:null;
     if(next){event.preventDefault();selectTab(next,true)}
   });
@@ -354,4 +354,13 @@ el('logout').onclick=()=>busy('logout',async()=>{try{await request('logout',{})}
 el('refresh').onclick=()=>busy('refresh',refresh);
 el('save').onclick=()=>busy('save',async()=>{const payload={};for(const [key,,type] of fields){const inp=el('cfg-'+key);if(!inp){el('message').textContent='Сначала войдите';return}payload[key]=type==='bool'?inp.checked:(type==='str'||type==='choice')?inp.value:Number(inp.value)}payload.hdd_disks=selectedHdds;if(payload.hdd_spindown_enabled&&!selectedHdds.length){el('message').textContent='Выберите хотя бы один HDD для автоматической остановки';selectTab('settings');return}try{await request('config',payload);el('message').textContent='Настройки сохранены';await refresh()}catch(e){el('message').textContent=e.message}});
 
+const themeButton=el('theme-toggle');
+if(themeButton){
+ const media=window.matchMedia('(prefers-color-scheme: light)');
+ let preference='system';
+ try{const saved=localStorage.getItem('ppm-theme');if(['system','light','dark'].includes(saved))preference=saved}catch{}
+ function applyTheme(){document.documentElement.dataset.theme=preference==='system'?(media.matches?'light':'dark'):preference;themeButton.textContent='Тема: '+({system:'Системная',light:'Светлая',dark:'Тёмная'})[preference];themeButton.setAttribute('aria-label',themeButton.textContent+'; переключить тему')}
+ themeButton.onclick=()=>{preference=({system:'light',light:'dark',dark:'system'})[preference];try{localStorage.setItem('ppm-theme',preference)}catch{}applyTheme()};
+ media.addEventListener('change',applyTheme);applyTheme();
+}
 checkSession();
