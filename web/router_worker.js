@@ -6,11 +6,13 @@ const fs=require('node:fs');
 const {updateDns,withRetry}=require('./router_dns');
 const path='/etc/proxmox-power-manager/router.json';
 async function main(){
- const mode=process.argv[2];
+ const operation=process.argv[2];
+ const manual=['manual-normal','manual-backup'].includes(operation);
+ const mode=manual?operation.slice(7):operation;
  if(!['test','normal','backup'].includes(mode))throw Error('Unsupported router operation');
  const c=JSON.parse(fs.readFileSync(path,'utf8'));
  if(!c.password)throw Error('Router password is not configured');
- if(mode!=='test'&&!c.enabled)throw Error('Router automation disabled');
+ if(mode!=='test'&&!manual&&!c.enabled)throw Error('Router automation disabled');
  const prefix=mode==='backup'?'backup':'normal';
  const main=c[prefix+'_primary'],secondary=c[prefix+'_secondary']||'';
  if(!main)throw Error('Primary DNS is not configured');
