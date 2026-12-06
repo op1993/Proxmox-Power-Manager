@@ -353,16 +353,38 @@ def telemetry_db():
     TELEMETRY.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(TELEMETRY, os.O_CREAT | os.O_RDWR, 0o600)
     os.close(fd)
-    db = sqlite3.connect(TELEMETRY, timeout=3)
+    db = sqlite3.connect(TELEMETRY, timeout=5)
     db.execute('CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, p REAL, w REAL, ac INTEGER)')
+    db.execute('CREATE TABLE IF NOT EXISTS estimates (t INTEGER PRIMARY KEY, remaining REAL, sleep REAL, low REAL, critical REAL, draw REAL)')
     return db
 
-def record_telemetry(st):
+def record_telemetry(st, cfg):
     from contextlib import closing
     now = int(time.time())
+    b = st['battery_info']
+    ac = int(st['ac_online'])
+    power = b.get('power_w')
     with closing(telemetry_db()) as db, db:
-        db.execute('INSERT OR IGNORE INTO samples VALUES (?,?,?,?)', (now, st['battery_percent'], st['battery_info'].get('power_w'), int(st['ac_online'])))
-        db.execute('DELETE FROM samples WHERE t < ?', (now - 31*86400,))
+        db.execute('INSERT OR IGNORE INTO samples VALUES (?,?,?,?)', (now, st['battery_percent'], power, ac))
+        remaining = sleep = low = critical = draw = None
+        if not ac and b.get('status') == 'Discharging':
+            last_ac = db.execute('SELECT MAX(t) FROM samples WHERE ac=1 AND t>=?', (now-600,)).fetchone()[0]
+            rates = db.execute('SELECT w FROM samples WHERE ac=0 AND w>0 AND t>? AND t<=?', (max(now-600,last_ac or 0),now)).fetchall()
+            if power is not None and power>0 and rates:
+                draw = sum(x[0] for x in rates)/len(rates)
+                energy, full = b.get('energy_now_wh'), b.get('energy_full_wh')
+                if energy is not None and full is not None and full>0:
+                    remaining = energy/draw*60
+                    if cfg['enabled']:
+                        sleep, low, critical = [max(0,energy-full*cfg[k]/100)/draw*60 for k in ('sleep_threshold','low_threshold','critical_threshold')]
+                elif b.get('time_remaining_minutes') is not None:
+                    remaining = b['time_remaining_minutes']
+                    p = st['battery_percent']
+                    if cfg['enabled'] and p>0:
+                        sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
+        db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
+        for table in ('samples','estimates'):
+            db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def read_telemetry(days):
     from contextlib import closing
@@ -370,15 +392,15 @@ def read_telemetry(days):
         raise ValueError('Invalid telemetry range')
     bucket = {1:60,7:600,30:3600}[days]
     with closing(telemetry_db()) as db:
-        rows = db.execute('SELECT MAX(t), AVG(p), AVG(w), MIN(ac) FROM samples WHERE t >= ? GROUP BY t / ? ORDER BY MAX(t)', (int(time.time())-days*86400,bucket)).fetchall()
-    return {'samples':[{'t':t*1000,'p':p,'w':w,'ac':ac} for t,p,w,ac in rows]}
+        rows = db.execute('SELECT MAX(s.t), AVG(s.p), AVG(s.w), MIN(s.ac), CASE WHEN MAX(s.ac)=0 THEN AVG(e.remaining) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.sleep) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.low) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.critical) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.draw) END FROM samples s LEFT JOIN estimates e ON e.t=s.t WHERE s.t >= ? GROUP BY s.t / ? ORDER BY MAX(s.t)', (int(time.time())-days*86400,bucket)).fetchall()
+    return {'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
         __import__('charge_control').tick(cfg)
     st = status(cfg)
     if not dry_run:
-        try: record_telemetry(st)
+        try: record_telemetry(st, cfg)
         except Exception: log.warning('Telemetry unavailable', exc_info=True)
     if not dry_run:
         try:
