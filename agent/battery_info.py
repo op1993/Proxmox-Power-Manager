@@ -29,7 +29,7 @@ def snapshot(battery_path, target_percent=100):
         rate=_number(root,'current_now')
         units='uAh'
     design=_number(root,'energy_full_design' if units=='uWh' else 'charge_full_design')
-    if rate is None or rate<=0: rate=None
+    # Preserve measured zero power; only positive rates support time estimates.
     result={'status':status,'capacity_percent':capacity,
             'energy_now_wh':round(energy/1e6,2) if units=='uWh' and energy is not None else None,
             'energy_full_wh':round(full/1e6,2) if units=='uWh' and full is not None else None,
@@ -39,7 +39,7 @@ def snapshot(battery_path, target_percent=100):
     result.update(health_percent=round(full/design*100,1) if full is not None and design and design>0 else None,
                   design_wh=round(design/1e6,2) if units=='uWh' and design is not None else None,
                   cycle_count=_number(root,'cycle_count'))
-    if energy is None or full is None or rate is None or full<=0 or not 0<=target_percent<=100:
+    if energy is None or full is None or rate is None or rate<=0 or full<=0 or not 0<=target_percent<=100:
         return result
     if status=='Discharging':
         result['time_remaining_minutes']=round(energy/rate*60)
