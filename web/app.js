@@ -115,32 +115,8 @@ function renderRouterSettings(config){
   const test=document.createElement('button');test.type='button';test.textContent='Проверить подключение (без изменения DNS)';
   test.onclick=async()=>{test.disabled=true;try{const result=await request('router/test',{});message.textContent='Подключение успешно. DNS роутера: '+JSON.stringify(result.dns)}catch(e){message.textContent='Проверка: '+e.message}finally{test.disabled=false}};
   section.append(button,test,message);
-  const historyTitle=document.createElement('h3');historyTitle.textContent='История переключений DNS';
-  const history=document.createElement('div');history.className='settings-hint';history.textContent='Загрузка...';
-  const reload=document.createElement('button');reload.type='button';reload.textContent='Обновить историю';
-  async function loadRouterHistory(){
-    reload.disabled=true;
-    try{
-      const data=await request('router/history');
-      history.replaceChildren();
-      if(!data.events?.length){history.textContent='Переключений пока не было';return}
-      const table=document.createElement('table');
-      const head=document.createElement('tr');
-      for(const name of ['Время','Событие','Профиль','Результат','Ошибка']){const th=document.createElement('th');th.textContent=name;head.append(th)}
-      table.append(head);
-      for(const event of data.events){
-        const tr=document.createElement('tr');
-        const cells=[event.timestamp?new Date(event.timestamp).toLocaleString():'—',event.reason||'—',event.mode||'—',event.status==='success'?'Успешно':'Ошибка',event.error||'—'];
-        for(const value of cells){const td=document.createElement('td');td.textContent=value;tr.append(td)}
-        table.append(tr);
-      }
-      history.append(table);
-    }catch(e){history.textContent='Не удалось загрузить историю: '+e.message}
-    finally{reload.disabled=false}
-  }
-  reload.onclick=loadRouterHistory;
-  section.append(historyTitle,reload,history);root.append(section);
-  loadRouterHistory();
+  root.append(section);
+
 }
 
 let selectedHdds=[];
@@ -276,7 +252,9 @@ function renderInfo(status){
   if(status.saved_state)statusRow('Восстановление гостей','Ожидается',null);
   root.append(details);
 }
+let logLimit=100;
 function renderHistory(data){
+  logLimit=100;
   const root=el('history');root.replaceChildren();
   const events=(data.events||[]).slice().reverse();
   if(!events.length){root.textContent='За выбранную дату событий нет';return}
@@ -288,6 +266,9 @@ function renderHistory(data){
   const statuses={Charging:'Заряжается',Discharging:'Разряжается',Full:'Полный заряд','Not charging':'Не заряжается'};
   for(const event of events){
     const item=document.createElement('div');item.className='history-item';
+    const kind=event.type+' '+(event.reason||'');
+    item.dataset.component=/ROUTER|DNS/i.test(kind)?'dns':/HDD/i.test(kind)?'hdd':/GUEST|LXC|VM/i.test(kind)?'guests':/AC_|BATTERY|CONSERVATION|SLEEP|WOKE|AC=/i.test(kind)?'power':'system';
+    item.dataset.level=event.level||(event.error||/FAILED|ERROR/.test(event.type)?'ERROR':/THRESHOLD/.test(event.type)?'WARN':'INFO');
     const time=document.createElement('div');time.className='history-time';
     time.textContent=new Date(event.timestamp_ms).toLocaleTimeString('ru-RU');
     const title=document.createElement('strong');title.textContent=titles[event.type]||event.type;
@@ -301,7 +282,7 @@ function renderHistory(data){
     if(event.dns_mode)parts.push('Профиль: '+(event.dns_mode==='backup'?'резервный':'основной'));
     if(event.error)parts.push('Ошибка: '+event.error);
     reason.textContent=parts.join(' · ');
-    item.append(time,title,reason);root.append(item);
+    const meta=document.createElement('small');meta.textContent=item.dataset.component.toUpperCase()+' · '+item.dataset.level;item.append(time,meta,title,reason);root.append(item);
   }
   filterHistory();
 }
@@ -375,7 +356,10 @@ setInterval(async()=>{
  finally{statusPolling=false}
 },15000);
 el('history-filter')?.addEventListener('input',filterHistory);
-function filterHistory(){const q=(el('history-filter')?.value||'').trim().toLocaleLowerCase();for(const item of el('history').querySelectorAll('.history-item'))item.hidden=!item.textContent.toLocaleLowerCase().includes(q)}
+function filterHistory(){const q=(el('history-filter')?.value||'').trim().toLocaleLowerCase(),c=el('log-component').value,l=el('log-level').value;let count=0;for(const item of el('history').querySelectorAll('.history-item')){const match=(c==='all'||item.dataset.component===c)&&(l==='all'||item.dataset.level===l)&&item.textContent.toLocaleLowerCase().includes(q);item.hidden=!match||++count>logLimit}el('log-more').hidden=count<=logLimit}
+for(const id of ['log-component','log-level'])el(id).onchange=()=>{logLimit=100;filterHistory()};
+el('log-more').onclick=()=>{logLimit+=100;filterHistory()};
+el('log-export').onclick=()=>{const lines=[...el('history').querySelectorAll('.history-item')].filter(x=>!x.hidden).map(x=>x.innerText);const url=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ppm-'+el('history-date').value+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 el('password').addEventListener('keydown',e=>{if(e.key==='Enter'&&!el('login').hidden)el('login').click()});
 function renderDisks(){
  const root=el('storage-status');root.replaceChildren();
