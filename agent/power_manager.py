@@ -521,16 +521,23 @@ def host_metrics():
             'ram_percent':100*(1-mem['MemAvailable']/mem['MemTotal']) if mem.get('MemTotal') and 'MemAvailable' in mem else None,
             'load1':os.getloadavg()[0]}
 
-_smart_last = 0
+SMART_INTERVAL_SECONDS = 24 * 60 * 60
+
 
 def collect_smart():
-    """Read SMART without waking sleeping rotational drives."""
-    global _smart_last
-    now=int(time.time())
-    if now-_smart_last<3600 or not shutil.which('smartctl'):
-        return
-    _smart_last=now
+    """Read SMART at most once a day, including across agent restarts."""
     from contextlib import closing
+
+    if not shutil.which('smartctl'):
+        return
+    now = int(time.time())
+    with closing(telemetry_db()) as db, db:
+        claimed = db.execute(
+            'INSERT INTO smart_poll (id, t) VALUES (1, ?) '
+            'ON CONFLICT(id) DO UPDATE SET t = excluded.t WHERE smart_poll.t <= ?',
+            (now, now - SMART_INTERVAL_SECONDS)).rowcount
+    if not claimed:
+        return
     devices=json.loads(run('lsblk','-J','-o','PATH,TYPE,ROTA').stdout)
     with closing(telemetry_db()) as db, db:
         for disk in devices.get('blockdevices',[]):
@@ -564,6 +571,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS cpu_frequency (t INTEGER PRIMARY KEY, mhz REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS cpu_cores (t INTEGER, core TEXT, usage REAL, PRIMARY KEY(t,core))')
     db.execute('CREATE TABLE IF NOT EXISTS battery_temperature (t INTEGER PRIMARY KEY, temperature REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS smart_poll (id INTEGER PRIMARY KEY CHECK(id = 1), t INTEGER NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS smart_history (t INTEGER, identity TEXT, device TEXT, passed INTEGER, temperature REAL, details TEXT, PRIMARY KEY(t,identity))')
     return db
 
@@ -680,16 +688,17 @@ def read_telemetry(days):
         since = int(time.time()) - days * 86400
         smart = [dict(zip(('t','identity','device','passed','temperature'),row)) for row in db.execute('SELECT t,identity,device,passed,temperature FROM smart_history WHERE t>=? ORDER BY t DESC',(since,))]
         smart_latest = db.execute(
-            'SELECT history.identity, history.t, history.details FROM smart_history AS history '
-            'JOIN (SELECT identity, MAX(t) AS t FROM smart_history WHERE t >= ? GROUP BY identity) '
-            'AS latest ON history.identity = latest.identity AND history.t = latest.t',
-            (since,)).fetchall()
-        indicators = {(identity, timestamp): smart_indicators(details)
-                      for identity, timestamp, details in smart_latest}
-        for sample in smart:
-            key = (sample['identity'], sample['t'])
-            if key in indicators:
-                sample['indicators'] = indicators[key]
+            'SELECT history.identity, history.t, history.device, history.passed, history.temperature, history.details '
+            'FROM smart_history AS history JOIN (SELECT identity, MAX(t) AS t FROM smart_history GROUP BY identity) '
+            'AS latest ON history.identity = latest.identity AND history.t = latest.t').fetchall()
+        samples_by_key = {(sample['identity'], sample['t']): sample for sample in smart}
+        for identity, timestamp, device, passed, temperature, details in smart_latest:
+            sample = samples_by_key.get((identity, timestamp))
+            if sample is None:
+                sample = {'identity': identity, 't': timestamp, 'device': device,
+                          'passed': passed, 'temperature': temperature, 'outside_range': True}
+                smart.append(sample)
+            sample['indicators'] = smart_indicators(details)
         cores = [dict(zip(('t','core','usage'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(t),core,AVG(usage) FROM cpu_cores WHERE t>=? GROUP BY t / ?,core ORDER BY MAX(t),core',(int(time.time())-days*86400,bucket))]
         recovery = [dict(zip(('t','kind','guest','seconds','success'),row)) for row in db.execute('SELECT t,kind,guest,seconds,success FROM recovery WHERE t>=? ORDER BY t DESC LIMIT 500',(int(time.time())-days*86400,))]
         health = [dict(zip(('t','health','full','temperature','ram','load1','cpu','fan','battery_temp','cpu_mhz'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(h.t),AVG(h.health),AVG(h.full),AVG(h.temperature),AVG(h.ram),AVG(h.load1),AVG(x.cpu),AVG(x.fan),AVG(b.temperature),AVG(f.mhz) FROM health h LEFT JOIN hardware x ON x.t=h.t LEFT JOIN battery_temperature b ON b.t=h.t LEFT JOIN cpu_frequency f ON f.t=h.t WHERE h.t>=? GROUP BY h.t / ? ORDER BY MAX(h.t)',(int(time.time())-days*86400,bucket))]

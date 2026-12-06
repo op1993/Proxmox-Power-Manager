@@ -479,11 +479,12 @@ function renderSmart() {
   return node;
  };
  add(root, 'h3', 'Диагностика SMART');
+ add(root, 'p', 'Опрос раз в 24 часа при питании от сети. Спящие HDD пропускаются.');
  if (smartctlAvailable === false) {
   add(root, 'p', 'На хосте Proxmox не найден smartctl. Для сбора SMART установите пакет smartmontools.');
  }
  if (telemetryError || !smartHistory.length) {
-  add(root, 'p', telemetryError ? 'История SMART недоступна' : 'Нет данных SMART за выбранный период. PPM опрашивает диски от сети и пропускает HDD в режиме ожидания.');
+  add(root, 'p', telemetryError ? 'История SMART недоступна' : 'Нет данных SMART за выбранный период');
   return;
  }
  const disks = new Map();
@@ -502,8 +503,8 @@ function renderSmart() {
   const health = add(card, 'p', status);
   health.className = latest.passed === 1 ? 'state-good' : 'state-warn';
   add(card, 'small', 'Последний опрос · ' + new Date(latest.t * 1000).toLocaleString('ru-RU'));
-  const points = samples.filter(sample => Number.isFinite(sample.temperature));
-  const reading = points.at(-1);
+  const points = samples.filter(sample => !sample.outside_range && Number.isFinite(sample.temperature));
+  const reading = samples.findLast(sample => Number.isFinite(sample.temperature));
   add(card, 'p', reading ? reading.temperature + ' °C · ' + new Date(reading.t * 1000).toLocaleString('ru-RU') : 'Нет данных о температуре');
   const metrics = [
    ['reallocated', 'Переназначенные секторы', '', false],
@@ -527,7 +528,7 @@ function renderSmart() {
   } else {
    add(card, 'p', 'Подробные показатели SMART недоступны');
   }
-  if (!reading) continue;
+  if (!points.length) continue;
   const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   chart.setAttribute('viewBox', '0 0 600 120');
   chart.setAttribute('width', '100%');

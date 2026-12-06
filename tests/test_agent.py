@@ -12,6 +12,20 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_smart_poll_uses_persisted_daily_interval(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(ppm, 'TELEMETRY', Path(directory) / 'telemetry.sqlite3'), \
+             patch.object(ppm.shutil, 'which', return_value='/usr/sbin/smartctl'), \
+             patch.object(ppm.time, 'time', side_effect=[100000, 100300, 186399, 186400]), \
+             patch.object(ppm, 'run') as run:
+            run.return_value.stdout = '{"blockdevices": []}'
+            for _ in range(3):
+                ppm.collect_smart()
+            run.assert_called_once()
+            ppm.collect_smart()
+            self.assertEqual(run.call_count, 2)
+
+
     def test_cpu_frequency_prefers_hardware_and_falls_back_to_scaling(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
