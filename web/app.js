@@ -379,7 +379,7 @@ function renderDisks(){
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 function renderGridTimeline(root,range){
@@ -442,6 +442,19 @@ function renderExtraAnalytics(root){
  shape('path',{d,fill:'none',stroke:'var(--accent)','stroke-width':2});
  for(const p of points){const dot=shape('circle',{cx:px(p.t),cy:py(p[key]),r:points.length>300?1.5:3,fill:'var(--accent)'});shape('title',{},dot).textContent=new Date(p.t).toLocaleString('ru-RU')+' · '+p[key].toFixed(1)+unit}
  card.append(svg);
+ }
+ const corePanel=document.createElement('div');corePanel.className='chart-panel';root.append(corePanel);
+ const heading=document.createElement('h3');heading.textContent='Загрузка логических процессоров';corePanel.append(heading);
+ const names=[...new Set(coreHistory.map(p=>p.core))].sort((a,b)=>Number(a.slice(3))-Number(b.slice(3)));
+ if(!names.length){const p=document.createElement('p');p.textContent='История появится после двух опросов агента.';corePanel.append(p)}
+ else {
+ const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.style.width='100%';svg.setAttribute('role','img');svg.setAttribute('aria-label','Загрузка каждого логического CPU');
+ const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
+ const px=t=>45+545*(t-start)/(end-start),py=v=>150-1.4*v;
+ for(let i=0;i<=4;i++){const y=py(i*25);shape('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=i*25+'%';const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+ const legend=document.createElement('div');legend.style.display='flex';legend.style.flexWrap='wrap';legend.style.gap='12px';
+ names.forEach((name,i)=>{const color='hsl('+((i*137.508+210)%360)+' 70% 48%)',rows=coreHistory.filter(p=>p.core===name&&Number.isFinite(p.usage));if(!rows.length)return;let d='',prev=null;for(const p of rows){d+=(prev===null||p.t-prev>gap?'M':'L')+px(p.t)+' '+py(p.usage)+' ';prev=p.t}const group=shape('g',{});shape('path',{d,fill:'none',stroke:color,'stroke-width':2},group);for(const p of rows){const dot=shape('circle',{cx:px(p.t),cy:py(p.usage),r:rows.length>300?1:2.5,fill:color},group);shape('title',{},dot).textContent=name.toUpperCase()+' · '+new Date(p.t).toLocaleString('ru-RU')+' · '+p.usage.toFixed(1)+'%'}const label=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.onchange=()=>{group.style.display=cb.checked?'':'none'};const text=document.createElement('span');text.style.color=color;text.textContent=name.toUpperCase()+' · '+rows.at(-1).usage.toFixed(1)+'%';label.append(cb,text);legend.append(label)});
+ corePanel.append(legend,svg);
  }
  const stats=document.createElement('div');stats.className='chart-panel';root.append(stats);
  const h=document.createElement('h3');h.textContent='Статистика электросети';stats.append(h);
