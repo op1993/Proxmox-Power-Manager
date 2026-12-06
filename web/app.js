@@ -302,6 +302,7 @@ function renderHistory(data){
     reason.textContent=parts.join(' · ');
     item.append(time,title,reason);root.append(item);
   }
+  filterHistory();
 }
 function localHistoryDate(){
   const d=new Date();
@@ -324,7 +325,7 @@ el('history-date').max=localHistoryDate();
 el('history-date').value=localHistoryDate();
 el('history-date').addEventListener('change',loadHistory);
 el('history-today').onclick=()=>{el('history-date').value=localHistoryDate();loadHistory()};
-const tabs=['overview','history','settings'];
+const tabs=['overview','history','settings','network','notifications','security'];
 function selectTab(name,focus=false){
   if(!tabs.includes(name))return;
   for(const tab of tabs){
@@ -347,7 +348,7 @@ for(const [i,name] of tabs.entries()){
 }
 function showLogin(show){el('login-panel').hidden=!show;el('dashboard').hidden=show}
 async function checkSession(){try{const s=await request('session');csrf=s.csrf||'';showLogin(!s.authenticated);el('oidc-login').hidden=!s.oidc_enabled;el('username').parentElement.hidden=!s.local_login_enabled;el('password').parentElement.hidden=!s.local_login_enabled;el('login').hidden=!s.local_login_enabled;if(s.authenticated)await refresh()}catch(e){showLogin(true);el('login-error').textContent=e.message}}
-async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
+async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);markUpdated();renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
 el('oidc-login').onclick=()=>{window.location.assign('/auth/oidc/start')};
 el('login').onclick=()=>busy('login',async()=>{try{const r=await request('login',{username:el('username').value,password:el('password').value});csrf=r.csrf;el('password').value='';el('login-error').textContent='';showLogin(false);await refresh()}catch(e){el('login-error').textContent=e.message}});
 el('logout').onclick=()=>busy('logout',async()=>{try{await request('logout',{})}finally{csrf='';showLogin(true)}});
@@ -363,4 +364,16 @@ if(themeButton){
  themeButton.onclick=()=>{preference=({system:'light',light:'dark',dark:'system'})[preference];try{localStorage.setItem('ppm-theme',preference)}catch{}applyTheme()};
  media.addEventListener('change',applyTheme);applyTheme();
 }
+function markUpdated(){const node=el('live-update');if(node)node.textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU')}
+let statusPolling=false;
+setInterval(async()=>{
+ if(statusPolling||document.hidden||el('dashboard').hidden||el('panel-overview').hidden||el('refresh').disabled)return;
+ statusPolling=true;
+ try{const status=await request('status');if(!el('dashboard').hidden){renderInfo(status);markUpdated()}}
+ catch(e){if(!el('dashboard').hidden)el('live-update').textContent='Нет свежих данных: '+e.message}
+ finally{statusPolling=false}
+},15000);
+el('history-filter')?.addEventListener('input',filterHistory);
+function filterHistory(){const q=(el('history-filter')?.value||'').trim().toLocaleLowerCase();for(const item of el('history').querySelectorAll('.history-item'))item.hidden=!item.textContent.toLocaleLowerCase().includes(q)}
+el('password').addEventListener('keydown',e=>{if(e.key==='Enter'&&!el('login').hidden)el('login').click()});
 checkSession();
