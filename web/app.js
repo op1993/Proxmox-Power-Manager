@@ -286,6 +286,7 @@ function renderSettings(cfg){
     (group.title==='Жёсткий диск'?el('storage-settings'):root).append(details);
   }
   renderGuestPriorities(cfg, root);
+  queueSectionUpdate();
 }
 const el=id=>document.getElementById(id);
 async function request(path,data){const r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',credentials:'same-origin',headers:data===undefined?{}:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:data===undefined?undefined:JSON.stringify(data)});const j=await r.json();if(!r.ok||j.error)throw Error(j.error||'HTTP '+r.status);return j}
@@ -362,6 +363,7 @@ function renderInfo(status){
   root.append(details);
   enableChartControls(root);
   if (canvasCharts.has(root)) window.echarts.connect(overviewChartGroup);
+  queueSectionUpdate();
 }
 let logLimit=100;
 function renderHistory(data){
@@ -437,6 +439,50 @@ const sectionLinks = {
  network:[['router-settings','Переключение DNS']],
  storage:[['storage-smart','Диагностика SMART'],['settings-hdd_spindown_enabled','Остановка HDD']]
 };
+let sectionUpdateQueued=false;
+
+function markPanelSection(id){
+ const menu=el('panel-subnav');
+ const links=Array.from(menu.children);
+ const selected=links.find(link=>link.dataset.section===id);
+ if(!selected || selected.getAttribute('aria-current')==='location')return;
+ for(const link of links)link.removeAttribute('aria-current');
+ selected.setAttribute('aria-current','location');
+ const container=compactNavigation.matches?menu:menu.closest('.sidebar');
+ if(!container)return;
+ const item=selected.getBoundingClientRect(), bounds=container.getBoundingClientRect();
+ if(compactNavigation.matches){
+  if(item.left<bounds.left)container.scrollLeft+=item.left-bounds.left;
+  else if(item.right>bounds.right)container.scrollLeft+=item.right-bounds.right;
+ }else{
+  if(item.top<bounds.top)container.scrollTop+=item.top-bounds.top;
+  else if(item.bottom>bounds.bottom)container.scrollTop+=item.bottom-bounds.bottom;
+ }
+}
+
+function queueSectionUpdate(){
+ if(sectionUpdateQueued)return;
+ sectionUpdateQueued=true;
+ requestAnimationFrame(()=>{
+  sectionUpdateQueued=false;
+  if(el('dashboard').hidden)return;
+  const sections=(sectionLinks[activePanel]||[]).map(([id])=>el(id)).filter(Boolean);
+  if(!sections.length)return;
+  let current=sections[0];
+  for(const section of sections){
+   if(section.getBoundingClientRect().top<=64)current=section;
+  }
+  if(window.scrollY>0 && window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-2){
+   const last=sections.at(-1);
+   if(last.getBoundingClientRect().top<window.innerHeight)current=last;
+  }
+  markPanelSection(current.id);
+ });
+}
+
+window.addEventListener('scroll',queueSectionUpdate,{passive:true});
+window.addEventListener('resize',queueSectionUpdate);
+
 function showPanelSections(tab) {
  activePanel=tab;
  placePanelSections();
@@ -447,18 +493,19 @@ function showPanelSections(tab) {
  for(const [id,title] of links){
   const link=document.createElement('a');
   link.href='#'+id;
+  link.dataset.section=id;
   link.textContent=title;
   link.onclick=event=>{
    event.preventDefault();
    const section=el(id);
    if(!section)return;
    if(section.tagName==='DETAILS')section.open=true;
-   for(const peer of menu.querySelectorAll('[aria-current]'))peer.removeAttribute('aria-current');
-   link.setAttribute('aria-current','location');
+   markPanelSection(id);
    section.scrollIntoView({block:'start'});
   };
   menu.append(link);
  }
+ queueSectionUpdate();
 }
 
 function overviewSection(root,id,title){
@@ -625,6 +672,7 @@ function renderSmart() {
   card.append(chart);
  }
  enableChartControls(root);
+ queueSectionUpdate();
 }
 let telemetry=[];let latestOutage=null;let outageHistory=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
 async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;latestOutage=result.outage||null;outageHistory=result.outages||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;latestOutage=null;outageHistory=[];telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
