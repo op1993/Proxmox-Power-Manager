@@ -18,6 +18,7 @@ python3 -m py_compile "$ROOT"/agent/{power_manager,control,api,charge_control,ba
 if [[ -d "$ROOT/tests" ]]; then
   python3 -m unittest discover -s "$ROOT/tests" -v
 fi
+if command -v node >/dev/null; then node --check "$ROOT/web/app.js"; node --check "$ROOT/web/router_worker.js"; fi
 log_step "Checking configuration and guest recovery state"
 python3 - <<'PY'
 import json,pathlib
@@ -79,6 +80,9 @@ rollback() {
   fi
 }
 trap rollback ERR
+install -d -m 0755 /etc/systemd/journald@ppm.conf.d
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\nRuntimeMaxUse=50M\nSystemMaxFileSize=5M\nRuntimeMaxFileSize=5M\nMaxRetentionSec=30day\nMaxFileSec=1day\n' > /etc/systemd/journald@ppm.conf.d/90-ppm-retention.conf
+if systemctl is-active --quiet systemd-journald@ppm.service; then systemctl restart systemd-journald@ppm.service; fi
 log_step "Deploying and restarting host agent"
 for f in power_manager.py control.py api.py simulator.py charge_control.py battery_info.py power_events.py event_history.py router_dns_sync.py router_dns_history.py telegram_notify.py; do
   install -m 0755 "$ROOT/agent/$f" "$BASE/agent/$f"
