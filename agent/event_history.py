@@ -33,8 +33,8 @@ def for_date(date_text):
             if pos < 0:
                 if not isinstance(message, str): continue
                 # Only known agent diagnostic messages; never expose arbitrary request data.
-                if not message.startswith(('AC=', 'Router DNS', 'HDD ', 'RTC ', 'Cycle failed', 'Telemetry unavailable', 'Event monitoring unavailable')) and not any((' '+level+' '+prefix) in message for level in ('INFO','WARNING','ERROR') for prefix in ('AC=', 'Router DNS', 'HDD ', 'RTC ', 'Cycle failed', 'Telemetry unavailable', 'Event monitoring unavailable')): continue
-                events.append({'timestamp_ms': int(item['__REALTIME_TIMESTAMP']) // 1000, 'type':'DIAGNOSTIC', 'reason':message[:500], 'level':'ERROR' if ' ERROR ' in message else 'WARN' if ' WARNING ' in message else 'INFO'})
+                if not message.startswith(('AC=', 'Router DNS', 'HDD ', 'RTC ', 'Cycle failed', 'Telemetry unavailable', 'Event monitoring unavailable', 'Telegram delivery')) and not any((' '+level+' '+prefix) in message for level in ('INFO','WARNING','ERROR') for prefix in ('AC=', 'Router DNS', 'HDD ', 'RTC ', 'Cycle failed', 'Telemetry unavailable', 'Event monitoring unavailable', 'Telegram delivery')): continue
+                events.append({'timestamp_ms': int(item['__REALTIME_TIMESTAMP']) // 1000, 'type':'DIAGNOSTIC', 'component':'telegram' if 'Telegram delivery' in message else None, 'reason':message[:500], 'level':'ERROR' if ' ERROR ' in message else 'WARN' if ' WARNING ' in message else 'INFO'})
                 continue
             event = json.loads(message[pos + len(PREFIX):])
             if not isinstance(event, dict) or not isinstance(event.get('type'), str):
