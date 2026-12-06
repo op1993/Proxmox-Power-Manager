@@ -1,7 +1,7 @@
 let csrf='';
-const fields=[['enabled','Автоматический сон','bool'],['cpu_power_mode_enabled','Переключать режим CPU по питанию','bool'],['charge_control_enabled','Управлять зарядкой Lenovo (экспериментально)','bool'],['charge_upper_percent','Максимальный заряд аккумулятора, %','int'],['sleep_threshold','Порог сна, %','int'],['low_threshold','Экономный режим, %','int'],['critical_threshold','Критический заряд, %','int'],['normal_wake_minutes','Пробуждение, минут','int'],['low_wake_minutes','Редкое пробуждение, минут','int'],['check_seconds','Проверка, секунд','int'],['shutdown_timeout','Остановка гостей, секунд','int'],['force_stop_sleep','Принудительно останавливать гостей после тайм-аута','bool'],['force_stop_low','Принудительно останавливать гостей после тайм-аута','bool'],['manage_vms','Управлять VM','bool'],['minimum_restore_percent','Минимальный заряд для восстановления, %','int'],['critical_action','Критическое действие (poweroff/warn)','str'],['hdd_spindown_enabled','Останавливать HDD после остановки гостей','bool']];
+const fields=[['enabled','Автоматический сон','bool'],['cpu_power_mode_enabled','Переключать режим CPU по питанию','bool'],['cpu_governor_battery','На батарее','choice'],['cpu_governor_ac','От сети','choice'],['charge_control_enabled','Управлять зарядкой Lenovo (экспериментально)','bool'],['charge_upper_percent','Максимальный заряд аккумулятора, %','int'],['sleep_threshold','Порог сна, %','int'],['low_threshold','Экономный режим, %','int'],['critical_threshold','Критический заряд, %','int'],['normal_wake_minutes','Пробуждение, минут','int'],['low_wake_minutes','Редкое пробуждение, минут','int'],['check_seconds','Проверка, секунд','int'],['shutdown_timeout','Остановка гостей, секунд','int'],['force_stop_sleep','Принудительно останавливать гостей после тайм-аута','bool'],['force_stop_low','Принудительно останавливать гостей после тайм-аута','bool'],['manage_vms','Управлять VM','bool'],['minimum_restore_percent','Минимальный заряд для восстановления, %','int'],['critical_action','Критическое действие (poweroff/warn)','str'],['hdd_spindown_enabled','Останавливать HDD после остановки гостей','bool']];
 const settingsGroups=[
-  {title:'Режим процессора',description:'На батарее используется powersave, от сети — schedutil. После отключения этой настройки текущий режим сохраняется.',keys:['cpu_power_mode_enabled']},
+  {title:'Режим процессора',description:'После отключения автоматического переключения текущий режим сохраняется.',keys:['cpu_power_mode_enabled','cpu_governor_battery','cpu_governor_ac']},
   {title:'Жёсткий диск',description:'Выберите один или несколько HDD. Диски будут размонтированы и остановлены после завершения работы контейнеров и VM.',keys:['hdd_spindown_enabled']},
   {title:'Управление зарядом аккумулятора',description:'Зарядка до указанного процента. Ниже лимита — Standard, при достижении — Long Life. Отключение управления возвращает Standard при наличии электросети.',keys:['charge_control_enabled','charge_upper_percent']},
   {title:'Управление отключением/включением сервера',description:'Настройки автоматического сна и восстановления гостей.',toggle:'enabled',sections:[
@@ -210,10 +210,14 @@ function renderSettings(cfg){
       const row=document.createElement('label');row.textContent=label;
       const inp=document.createElement(type==='choice'?'select':'input');inp.id='cfg-'+key;
       if(type==='choice'){
-        for(const [value,title] of [['never','Не останавливать принудительно'],['low','При экономном пороге (15%)'],['sleep','При пороге сна (30%)']]){
+        const cpuChoice = key.startsWith('cpu_governor_');
+        const choices = cpuChoice
+          ? [['powersave','Экономный (powersave)'],['schedutil','Сбалансированный (schedutil)'],['performance','Производительный (performance)']]
+          : [['never','Не останавливать принудительно'],['low','При экономном пороге (15%)'],['sleep','При пороге сна (30%)']];
+        for(const [value,title] of choices){
           const option=document.createElement('option');option.value=value;option.textContent=title;inp.append(option);
         }
-        inp.value=cfg[key]??'never';
+        inp.value=cfg[key]??({cpu_governor_battery:'powersave',cpu_governor_ac:'schedutil'})[key]??'never';
       }else{
         inp.type=type==='bool'?'checkbox':type==='str'?'text':'number';
         if(type==='bool')inp.checked=cfg[key]===true;
@@ -311,6 +315,12 @@ function renderInfo(status){
   }
   const mode=charge.supported?(charge.mode===1?'Long Life':charge.mode===0?'Standard':'Неизвестен'):'Не поддерживается';
   statusRow('Conservation Mode',mode,charge.supported?charge.mode===1:null);
+  const governors = Object.entries(status.cpu_governors || {});
+  const activeGovernors = new Set(governors.map(([, governor]) => governor));
+  const cpuMode = !governors.length ? 'Нет данных' : activeGovernors.size === 1
+    ? (governors[0][1] || 'Не удалось прочитать')
+    : governors.map(([policy, governor]) => policy + ' · ' + (governor || 'неизвестно')).join(', ');
+  statusRow('Текущий режим CPU', cpuMode, null);
   statusRow('Управление зарядкой',charge.enabled?'Включено':'Выключено',Boolean(charge.enabled));
   statusRow('Автоматический сон',status.enabled?'Включён':'Выключен',Boolean(status.enabled));
   const lxc=Array.isArray(status.running_containers)?status.running_containers:[];

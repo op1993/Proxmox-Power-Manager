@@ -15,6 +15,7 @@ CONFIG = Path('/etc/proxmox-power-manager/config.json')
 STATE = Path('/var/lib/proxmox-power-manager/state.json')
 LOCK = Path('/run/proxmox-power-manager.lock')
 HDD_STATE = Path('/var/lib/proxmox-power-manager/hdd-state.json')
+CPU_GOVERNORS = ('powersave', 'schedutil', 'performance')
 DEFAULTS = dict(enabled=False, sleep_threshold=30, low_threshold=15,
                 critical_threshold=8, normal_wake_minutes=15, low_wake_minutes=60,
                 check_seconds=60, shutdown_timeout=120, force_stop_sleep=False, force_stop_low=False,
@@ -22,6 +23,7 @@ DEFAULTS = dict(enabled=False, sleep_threshold=30, low_threshold=15,
                 battery_path='/sys/class/power_supply/BAT0/capacity',
                 manage_vms=True, critical_action='poweroff',
                 minimum_restore_percent=0, charge_control_enabled=False, cpu_power_mode_enabled=False,
+                cpu_governor_battery='powersave', cpu_governor_ac='schedutil',
                 charge_upper_percent=80,
                 hdd_spindown_enabled=False, hdd_disks=[])
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', stream=sys.stdout)
@@ -47,6 +49,9 @@ def validate(cfg):
     for k in ('sleep_threshold','low_threshold','critical_threshold','normal_wake_minutes',
               'low_wake_minutes','check_seconds','shutdown_timeout','minimum_restore_percent'):
         if type(cfg[k]) is not int: raise ValueError(f'{k} must be integer')
+    for key in ('cpu_governor_battery', 'cpu_governor_ac'):
+        if cfg[key] not in CPU_GOVERNORS:
+            raise ValueError(f'Invalid CPU governor: {key}')
     if type(cfg['cpu_power_mode_enabled']) is not bool: raise ValueError('cpu_power_mode_enabled must be boolean')
     if type(cfg['charge_control_enabled']) is not bool: raise ValueError('charge_control_enabled must be boolean')
     if type(cfg['charge_upper_percent']) is not int or not 1 <= cfg['charge_upper_percent'] <= 100:
@@ -415,6 +420,7 @@ def status(cfg):
     return dict(ac_online=ac_online(cfg), battery_percent=read_int(cfg['battery_path']),
                 enabled=cfg['enabled'], saved_state=state(),
                 running_containers=running_cts(), running_vms=running_vms(),
+                cpu_governors=read_cpu_governors(),
                 charge_control=__import__('charge_control').report(cfg),
                 battery_info=__import__('battery_info').snapshot(cfg['battery_path'],
                     cfg['charge_upper_percent'] if cfg['charge_control_enabled'] else 100))
@@ -652,8 +658,17 @@ def read_telemetry(days):
 CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
 
 
-def apply_cpu_power_mode(on_ac):
-    target = 'schedutil' if on_ac else 'powersave'
+def read_cpu_governors():
+    governors = {}
+    for policy in sorted(CPU_POLICIES.glob('policy*')):
+        try:
+            governors[policy.name] = (policy / 'scaling_governor').read_text().strip()
+        except OSError:
+            governors[policy.name] = None
+    return governors
+
+
+def apply_cpu_power_mode(target):
     for policy in sorted(CPU_POLICIES.glob('policy*')):
         governor = policy / 'scaling_governor'
         try:
@@ -668,7 +683,8 @@ def apply_cpu_power_mode(on_ac):
 
 def cycle(cfg, dry_run=False):
     if not dry_run and cfg.get('cpu_power_mode_enabled'):
-        apply_cpu_power_mode(ac_online(cfg))
+        key = 'cpu_governor_ac' if ac_online(cfg) else 'cpu_governor_battery'
+        apply_cpu_power_mode(cfg[key])
     if not dry_run:
         __import__('charge_control').tick(cfg)
     st = status(cfg)

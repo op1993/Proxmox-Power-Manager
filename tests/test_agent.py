@@ -21,10 +21,11 @@ class AgentTests(unittest.TestCase):
                 (policy / 'scaling_available_governors').write_text(governors)
                 (policy / 'scaling_governor').write_text('performance\n')
             with patch.object(ppm, 'CPU_POLICIES', root):
-                ppm.apply_cpu_power_mode(False)
+                ppm.apply_cpu_power_mode('powersave')
+                self.assertEqual(ppm.read_cpu_governors(), {'policy0': 'powersave', 'policy1': 'performance'})
                 self.assertEqual((root / 'policy0/scaling_governor').read_text().strip(), 'powersave')
                 self.assertEqual((root / 'policy1/scaling_governor').read_text().strip(), 'performance')
-                ppm.apply_cpu_power_mode(True)
+                ppm.apply_cpu_power_mode('schedutil')
                 self.assertEqual((root / 'policy0/scaling_governor').read_text().strip(), 'schedutil')
 
 
