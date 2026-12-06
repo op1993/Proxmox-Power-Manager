@@ -596,7 +596,6 @@ function renderSleepAnalytics(root){
  for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',c.elapsed<1?'Сон не подтверждён':fmt(c.elapsed),percent(c.before_p),percent(c.immediate_p??c.after_p),percent(c.settled_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',Number.isFinite(c.between_wh)?c.between_wh.toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
  if(sleepCycles.length>100)add(panel,'small','Показаны последние 100 циклов; график и статистика учитывают весь выбранный период.');
 }
-let cpuChartWindow = null;
 function renderExtraAnalytics(root){
  const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
  const add=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;panel.append(n);return n};
@@ -607,48 +606,10 @@ function renderExtraAnalytics(root){
  for(const [key,label,unit] of [['temperature','Температура CPU / ACPI',' °C'],['battery_temp','Температура аккумулятора',' °C'],['cpu','Загрузка CPU','%'],['cpu_mhz','Средняя частота CPU',' МГц'],['ram','Использование RAM','%'],['fan','Вентилятор (макс. RPM)',' RPM'],['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['load1','Load average (1 мин)','']]){
  const card=document.createElement('div');card.className=key==='cpu_mhz'?'chart-panel cpu-frequency-chart':'chart-panel';grid.append(card);
  const heading=document.createElement('h3');heading.textContent=label;card.append(heading);
- const allPoints=healthHistory.filter(point=>Number.isFinite(point[key]));
- const plot=document.createElement('div');
- let offset=0, visible=allPoints.length;
- if(key==='cpu_mhz' && cpuChartWindow?.range===range){
-  visible=Math.min(allPoints.length,cpuChartWindow.visible);
-  offset=Math.min(cpuChartWindow.offset,allPoints.length-visible);
- }
- if(key==='cpu_mhz' && allPoints.length>2){
-  const controls=document.createElement('div');controls.className='chart-controls';
-  const pan=document.createElement('input');pan.type='range';pan.min='0';pan.step='1';
-  pan.setAttribute('aria-label','Положение окна графика');
-  const buttons=[];
-  for(const [text,scale] of [['Приблизить',0.5],['Отдалить',2],['Сбросить масштаб',null]]){
-   const button=document.createElement('button');
-   button.type='button';button.textContent=text;
-   button.onclick=()=>{
-    const center=offset+visible/2;
-    visible=scale===null?allPoints.length:Math.min(allPoints.length,Math.max(2,Math.round(visible*scale)));
-    offset=Math.max(0,Math.min(allPoints.length-visible,Math.round(center-visible/2)));
-    update();
-   };
-   controls.append(button);buttons.push(button);
-  }
-  pan.oninput=()=>{offset=Number(pan.value);update()};
-  controls.append(pan);card.append(controls);
-  function update(){
-   cpuChartWindow=visible===allPoints.length?null:{range,offset,visible};
-   pan.max=String(allPoints.length-visible);pan.value=String(offset);
-   pan.disabled=visible===allPoints.length;
-   buttons[0].disabled=visible<=2;
-   buttons[1].disabled=buttons[2].disabled=pan.disabled;
-   renderPlot();
-  }
-  card.append(plot);update();
- }else{
-  card.append(plot);renderPlot();
- }
- function renderPlot(){
- plot.replaceChildren();
+ const points=healthHistory.filter(point=>Number.isFinite(point[key]));
+ const plot=document.createElement('div');card.append(plot);
  const put=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;plot.append(n);return n};
- const points=allPoints.slice(offset,offset+visible);
- if(!points.length){put('p',key==='fan'?'Датчик оборотов недоступен или история ещё не накоплена':'Нет данных');return}
+ if(!points.length){put('p',key==='fan'?'Датчик оборотов недоступен или история ещё не накоплена':'Нет данных');continue}
  const values=points.map(p=>p[key]),min=Math.min(...values),max=Math.max(...values),last=values.at(-1),avg=values.reduce((a,b)=>a+b,0)/values.length;
  put('strong',last.toFixed(1)+unit);
  if(key==='cpu_mhz') put('p','Последний замер · '+new Date(points.at(-1).t).toLocaleString('ru-RU'));
@@ -668,7 +629,6 @@ function renderExtraAnalytics(root){
  plot.append(svg);
  addChartInspection(plot, svg, points, label, point => px(point.t), point => py(point[key]),
   point => point[key].toLocaleString('ru-RU', {maximumFractionDigits: 2}) + unit, 10, 150);
- }
  }
  const corePanel=document.createElement('div');corePanel.className='chart-panel';root.append(corePanel);
  const heading=document.createElement('h3');heading.textContent='Загрузка логических процессоров';corePanel.append(heading);
@@ -719,7 +679,6 @@ const chartWindows = new Map();
 function enableChartControls(root) {
  const range = el('telemetry-range').value;
  for (const svg of root.querySelectorAll('svg[viewBox]')) {
-  if (svg.closest('.cpu-frequency-chart .chart-controls') || svg.closest('.cpu-frequency-chart')?.querySelector('.chart-controls')) continue;
   const [left, top, width, height] = svg.getAttribute('viewBox').split(/\s+/).map(Number);
   const label = svg.getAttribute('aria-label');
   const key = range + ':' + label;
@@ -742,16 +701,15 @@ function enableChartControls(root) {
    button.type = 'button';
    button.textContent = text;
    button.onclick = () => {
-    const center = offset + 0.5 / zoom;
-    zoom = scale === null ? 1 : Math.max(1, Math.min(16, zoom * scale));
-    offset = Math.max(0, Math.min(1 - 1 / zoom, center - 0.5 / zoom));
-    update();
+    zoomAt(scale === null ? 1 : zoom * scale, 0.5);
    };
    controls.append(button);
    buttons.push(button);
   }
-  controls.append(pan);
+  const scaleText = document.createElement('output');
+  controls.append(pan, scaleText);
   svg.before(controls);
+  svg.classList.add('interactive-chart');
   svg.style.aspectRatio = width + ' / ' + height;
   svg.setAttribute('preserveAspectRatio', 'none');
   pan.oninput = () => {
@@ -763,9 +721,71 @@ function enableChartControls(root) {
    pan.value = String(zoom === 1 ? 0 : Math.round(1000 * offset / (1 - 1 / zoom)));
    pan.disabled = buttons[1].disabled = buttons[2].disabled = zoom === 1;
    buttons[0].disabled = zoom === 16;
+   scaleText.textContent = Number(zoom.toFixed(1)) + '×';
+   svg.style.setProperty('--chart-label-scale', 1 / zoom);
    if (zoom === 1) chartWindows.delete(key);
    else chartWindows.set(key, {zoom, offset});
   }
+  function zoomAt(nextZoom, fraction) {
+   const anchor = offset + fraction / zoom;
+   zoom = Math.max(1, Math.min(16, nextZoom));
+   offset = Math.max(0, Math.min(1 - 1 / zoom, anchor - fraction / zoom));
+   update();
+  }
+  function fractionAt(clientX) {
+   const rect = svg.getBoundingClientRect();
+   return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+  }
+  const selection = document.createElementNS(svg.namespaceURI, 'rect');
+  selection.setAttribute('y', top);
+  selection.setAttribute('height', height);
+  selection.setAttribute('class', 'chart-selection');
+  selection.style.display = 'none';
+  svg.append(selection);
+  let drag = null;
+  svg.addEventListener('pointerdown', event => {
+   if (event.button !== 0 || event.pointerType === 'touch') return;
+   drag = {id:event.pointerId, x:event.clientX, start:fractionAt(event.clientX)};
+   svg.setPointerCapture(event.pointerId);
+  });
+  svg.addEventListener('pointermove', event => {
+   if (!drag || event.pointerId !== drag.id || Math.abs(event.clientX - drag.x) < 5) return;
+   const end = fractionAt(event.clientX);
+   selection.setAttribute('x', left + width * (offset + Math.min(drag.start, end) / zoom));
+   selection.setAttribute('width', width * Math.abs(end - drag.start) / zoom);
+   selection.style.display = '';
+  });
+  svg.addEventListener('pointerup', event => {
+   if (!drag || event.pointerId !== drag.id) return;
+   const end = fractionAt(event.clientX);
+   const first = Math.min(drag.start, end);
+   const last = Math.max(drag.start, end);
+   if (Math.abs(event.clientX - drag.x) >= 5 && last > first) {
+    const center = offset + (first + last) / (2 * zoom);
+    zoom = Math.min(16, zoom / (last - first));
+    offset = Math.max(0, Math.min(1 - 1 / zoom, center - 0.5 / zoom));
+    update();
+   }
+   cancelSelection();
+  });
+  function cancelSelection() {
+   drag = null;
+   selection.style.display = 'none';
+  }
+  svg.addEventListener('pointercancel', cancelSelection);
+  svg.addEventListener('lostpointercapture', cancelSelection);
+  svg.addEventListener('wheel', event => {
+   if (!event.shiftKey || !event.deltaY) return;
+   event.preventDefault();
+   zoomAt(zoom * (event.deltaY < 0 ? 1.25 : 0.8), fractionAt(event.clientX));
+  }, {passive:false});
+  svg.addEventListener('dblclick', () => zoomAt(1, 0.5));
+  svg.addEventListener('keydown', event => {
+   if (event.key === 'Escape') {
+    cancelSelection();
+    zoomAt(1, 0.5);
+   }
+  });
   update();
   if (!svg.hasAttribute('tabindex')) enableChartTitles(svg);
  }
@@ -782,7 +802,7 @@ function enableChartTitles(svg) {
  if (!items.length) return;
  const reading = document.createElement('p');
  reading.className = 'chart-reading';
- const hint = 'Наведите курсор, коснитесь графика или используйте стрелки.';
+ const hint = 'Наведите курсор или используйте стрелки. Выделите участок мышью для приближения.';
  reading.textContent = hint;
  svg.after(reading);
  svg.setAttribute('tabindex', '0');
@@ -848,7 +868,7 @@ function addChartInspection(panel, svg, points, label, x, y, value, top, bottom)
 
  const detail = document.createElement('p');
  detail.className = 'chart-reading';
- const hint = 'Наведите курсор, коснитесь графика или используйте стрелки.';
+ const hint = 'Наведите курсор или используйте стрелки. Выделите участок мышью для приближения.';
  detail.textContent = hint;
  panel.append(detail);
  svg.setAttribute('tabindex', '0');
