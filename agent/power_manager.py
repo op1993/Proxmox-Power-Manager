@@ -419,16 +419,36 @@ def status(cfg):
                     cfg['charge_upper_percent'] if cfg['charge_control_enabled'] else 100))
 
 
-def critical(cfg, dry_run=False):
-    log.warning('Critical battery threshold reached')
-    if dry_run or not cfg['enabled']: return
-    if not stop_guests(cfg):
-        log.error('Guests did not shut down; poweroff requested as final battery safeguard')
+def critical(cfg, observed_percent, dry_run=False):
+    threshold = cfg['critical_threshold']
+    log.warning('Critical battery reading: %s%% (threshold %s%%)', observed_percent, threshold)
+    if dry_run or not cfg['enabled']:
+        return
+    time.sleep(2)
     if ac_online(cfg):
-        restore_guests(cfg); return
+        restore_guests(cfg)
+        return
+    confirmed = read_int(cfg['battery_path'])
+    if confirmed > threshold:
+        log.warning('Critical reading not confirmed: %s%% -> %s%% (threshold %s%%)',
+                    observed_percent, confirmed, threshold)
+        return
+    log.warning('Critical battery confirmed: %s%% -> %s%% (threshold %s%%)',
+                observed_percent, confirmed, threshold)
+    if not stop_guests(cfg):
+        log.error('Guests did not shut down during critical battery handling')
+    if ac_online(cfg):
+        restore_guests(cfg)
+        return
     if cfg['critical_action'] == 'poweroff':
-        log.critical('Requesting system poweroff (automatic restart after AC restoration NOT guaranteed)')
+        latest = read_int(cfg['battery_path'])
+        if latest > threshold:
+            log.warning('Poweroff cancelled: battery now %s%% (threshold %s%%)', latest, threshold)
+            return
+        log.critical('Powering off at %s%% (threshold %s%%); restart on AC is not guaranteed',
+                     latest, threshold)
         run('systemctl','poweroff','--no-block',timeout=15)
+
 
 
 TELEMETRY = STATE.parent / 'telemetry.sqlite3'
@@ -666,7 +686,7 @@ def cycle(cfg, dry_run=False):
         log.error('Router DNS backup not confirmed; suspend aborted to preserve network DNS')
         return
     if st['battery_percent'] <= cfg['critical_threshold']:
-        critical(cfg,dry_run); return
+        critical(cfg, st['battery_percent'], dry_run); return
     minutes = cfg['low_wake_minutes'] if st['battery_percent'] <= cfg['low_threshold'] else cfg['normal_wake_minutes']
     if dry_run or not cfg['enabled']:
         log.info('Would stop guests and suspend for %s minutes',minutes); return
@@ -684,8 +704,9 @@ def cycle(cfg, dry_run=False):
             return
     if ac_online(cfg):
         restore_guests(cfg); return
-    if read_int(cfg['battery_path']) <= cfg['critical_threshold']:
-        critical(cfg); return
+    current_percent = read_int(cfg['battery_path'])
+    if current_percent <= cfg['critical_threshold']:
+        critical(cfg, current_percent); return
     # Not all systems support deep sleep. Let rtcwake select the available mode.
     __import__('power_events').emit('SLEEP_STARTED', battery_percent=read_int(cfg['battery_path']), duration_minutes=minutes, reason='Достигнут порог автоматического сна')
     log.info('Requesting RTC suspend for %s minutes',minutes)

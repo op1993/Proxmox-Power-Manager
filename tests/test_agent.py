@@ -12,6 +12,22 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_critical_battery_rechecks_before_poweroff(self):
+        cfg = ppm.validate({'enabled': True, 'critical_threshold': 10})
+        for readings, should_poweroff in [([40], False), ([9, 40], False), ([9, 8], True)]:
+            with self.subTest(readings=readings), patch.object(ppm.time, 'sleep'), \
+                 patch.object(ppm, 'ac_online', return_value=False), \
+                 patch.object(ppm, 'read_int', side_effect=readings), \
+                 patch.object(ppm, 'stop_guests', return_value=True) as stop, \
+                 patch.object(ppm, 'run') as run:
+                ppm.critical(cfg, 10)
+                self.assertEqual(stop.called, len(readings) > 1)
+                if should_poweroff:
+                    run.assert_called_once_with('systemctl', 'poweroff', '--no-block', timeout=15)
+                else:
+                    run.assert_not_called()
+
+
     def test_battery_usage_excludes_sleep_and_grid_transitions(self):
         from contextlib import closing
         import sqlite3
