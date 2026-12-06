@@ -348,6 +348,28 @@ def critical(cfg, dry_run=False):
 
 TELEMETRY = STATE.parent / 'telemetry.sqlite3'
 
+def host_metrics():
+    from pathlib import Path
+    temperatures = []
+    for p in Path('/sys/class/thermal').glob('thermal_zone*'):
+        try:
+            kind = (p/'type').read_text().strip()
+            if kind in ('x86_pkg_temp','cpu-thermal','acpitz'):
+                temperatures.append(float((p/'temp').read_text())/1000)
+        except (OSError, ValueError):
+            pass
+    mem = {}
+    try:
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            key, value = line.split(':',1)
+            if key in ('MemTotal','MemAvailable'):
+                mem[key] = int(value.split()[0])
+    except (OSError, ValueError):
+        pass
+    return {'temperature':max(temperatures,default=None),
+            'ram_percent':100*(1-mem['MemAvailable']/mem['MemTotal']) if mem.get('MemTotal') and 'MemAvailable' in mem else None,
+            'load1':os.getloadavg()[0]}
+
 def telemetry_db():
     import sqlite3
     TELEMETRY.parent.mkdir(parents=True, exist_ok=True)
@@ -357,6 +379,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, p REAL, w REAL, ac INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS estimates (t INTEGER PRIMARY KEY, remaining REAL, sleep REAL, low REAL, critical REAL, draw REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS sleep_cycles (t INTEGER PRIMARY KEY, wake INTEGER, planned INTEGER, before_p REAL, after_p REAL, before_wh REAL, after_wh REAL, ac INTEGER, elapsed REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS health (t INTEGER PRIMARY KEY, health REAL, full REAL, temperature REAL, ram REAL, load1 REAL)')
     return db
 
 def record_telemetry(st, cfg):
@@ -367,6 +390,8 @@ def record_telemetry(st, cfg):
     power = b.get('power_w')
     with closing(telemetry_db()) as db, db:
         db.execute('INSERT OR IGNORE INTO samples VALUES (?,?,?,?)', (now, st['battery_percent'], power, ac))
+        m = host_metrics()
+        db.execute('INSERT OR REPLACE INTO health VALUES (?,?,?,?,?,?)',(now,b.get('health_percent'),b.get('energy_full_wh'),m['temperature'],m['ram_percent'],m['load1']))
         remaining = sleep = low = critical = draw = None
         if not ac and b.get('status') == 'Discharging':
             last_ac = db.execute('SELECT MAX(t) FROM samples WHERE ac=1 AND t>=?', (now-600,)).fetchone()[0]
@@ -384,7 +409,7 @@ def record_telemetry(st, cfg):
                     if cfg['enabled'] and p>0:
                         sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
         db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
-        for table in ('samples','estimates','sleep_cycles'):
+        for table in ('samples','estimates','sleep_cycles','health'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def read_telemetry(days):
@@ -404,8 +429,9 @@ def read_telemetry(days):
         else:
             intervals.append([t*1000,next_t*1000,state])
     with closing(telemetry_db()) as db:
+        health = [dict(zip(('t','health','full','temperature','ram','load1'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(t),AVG(health),AVG(full),AVG(temperature),AVG(ram),AVG(load1) FROM health WHERE t>=? GROUP BY t / ? ORDER BY MAX(t)',(int(time.time())-days*86400,bucket))]
         cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
-    return {'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+    return {'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
