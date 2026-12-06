@@ -393,7 +393,16 @@ def read_telemetry(days):
     bucket = {1:60,7:600,30:3600}[days]
     with closing(telemetry_db()) as db:
         rows = db.execute('SELECT MAX(s.t), AVG(s.p), AVG(s.w), MIN(s.ac), CASE WHEN MAX(s.ac)=0 THEN AVG(e.remaining) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.sleep) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.low) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.critical) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.draw) END FROM samples s LEFT JOIN estimates e ON e.t=s.t WHERE s.t >= ? GROUP BY s.t / ? ORDER BY MAX(s.t)', (int(time.time())-days*86400,bucket)).fetchall()
-    return {'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+        power_rows = db.execute('SELECT t, ac FROM samples WHERE t >= ? ORDER BY t', (int(time.time())-days*86400,)).fetchall()
+    intervals = []
+    for (t, ac), (next_t, next_ac) in zip(power_rows, power_rows[1:]):
+        # Do not infer grid state across sleep, missing samples or transitions.
+        state = ac if next_t-t <= 180 and ac == next_ac else None
+        if intervals and intervals[-1][2] == state and intervals[-1][1] == t*1000:
+            intervals[-1][1] = next_t*1000
+        else:
+            intervals.append([t*1000,next_t*1000,state])
+    return {'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
