@@ -172,11 +172,22 @@ class AgentTests(unittest.TestCase):
         cfg=ppm.validate({'enabled':True})
         st={'ac_online':False,'battery_percent':20,'enabled':True,'saved_state':None,
             'battery_info':{'status':'Discharging'},'charge_control':{'mode':0}}
-        with patch.object(ppm,'status',return_value=st), patch('power_events.observe'), patch('power_events.emit'), \
-             patch.object(ppm,'stop_guests',return_value=True), patch.object(ppm,'ac_online',return_value=False), \
-             patch.object(ppm,'read_int',return_value=20), patch('router_dns_sync.sync',return_value=True), patch.object(ppm,'run') as runner:
-            self.assertIs(ppm.cycle(cfg), True)
-            runner.assert_called_once_with('rtcwake','-m','mem','-s','900',timeout=1200)
+        for duration, expected, event in [(900, True, 'SERVER_WOKE'), (0, False, 'SLEEP_FAILED')]:
+            with self.subTest(duration=duration), \
+                 patch.object(ppm, 'status', return_value=st), patch('power_events.observe'), \
+                 patch('power_events.emit') as emit, patch.object(ppm, 'record_telemetry'), \
+                 patch.object(ppm, 'stop_guests', return_value=True), \
+                 patch.object(ppm, 'ac_online', return_value=False), \
+                 patch.object(ppm, 'read_int', return_value=20), \
+                 patch('router_dns_sync.sync', return_value=True), \
+                 patch.object(ppm.time, 'clock_gettime', side_effect=[1000, 1000 + duration]), \
+                 patch.object(ppm.time, 'monotonic', return_value=10), \
+                 patch.object(ppm, 'settled_wake_sample', return_value=None), \
+                 patch.object(ppm, 'run') as runner:
+                self.assertIs(ppm.cycle(cfg), expected)
+                runner.assert_called_once_with('rtcwake', '-m', 'mem', '-s', '900', timeout=1200)
+                self.assertEqual(emit.call_args.args[0], event)
+
 
     def test_dry_run_never_suspends(self):
         cfg=ppm.validate({'enabled':True})
