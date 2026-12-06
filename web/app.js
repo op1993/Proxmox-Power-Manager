@@ -426,7 +426,7 @@ function renderExtraAnalytics(root){
  const ns='http://www.w3.org/2000/svg',grid=document.createElement('div');grid.className='telemetry-grid';panel.append(grid);
  const range=Number(el('telemetry-range').value),gap=({1:60,7:600,30:3600}[range]||60)*3000;
  const start=healthHistory[0]?.t||Date.now(),end=Math.max(start+1,healthHistory.at(-1)?.t||start);
- for(const [key,label,unit] of [['temperature','Температура CPU / ACPI',' °C'],['cpu','Загрузка CPU','%'],['ram','Использование RAM','%'],['fan','Вентилятор (макс. RPM)',' RPM'],['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['load1','Load average (1 мин)','']]){
+ for(const [key,label,unit] of [['temperature','Температура CPU / ACPI',' °C'],['battery_temp','Температура аккумулятора',' °C'],['cpu','Загрузка CPU','%'],['ram','Использование RAM','%'],['fan','Вентилятор (макс. RPM)',' RPM'],['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['load1','Load average (1 мин)','']]){
  const card=document.createElement('div');card.className='chart-panel';grid.append(card);
  const put=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;card.append(n);return n};
  const points=healthHistory.filter(p=>Number.isFinite(p[key]));put('h3',label);
