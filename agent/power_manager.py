@@ -356,6 +356,7 @@ def telemetry_db():
     db = sqlite3.connect(TELEMETRY, timeout=5)
     db.execute('CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, p REAL, w REAL, ac INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS estimates (t INTEGER PRIMARY KEY, remaining REAL, sleep REAL, low REAL, critical REAL, draw REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS sleep_cycles (t INTEGER PRIMARY KEY, wake INTEGER, planned INTEGER, before_p REAL, after_p REAL, before_wh REAL, after_wh REAL, ac INTEGER, elapsed REAL)')
     return db
 
 def record_telemetry(st, cfg):
@@ -383,7 +384,7 @@ def record_telemetry(st, cfg):
                     if cfg['enabled'] and p>0:
                         sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
         db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
-        for table in ('samples','estimates'):
+        for table in ('samples','estimates','sleep_cycles'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def read_telemetry(days):
@@ -402,7 +403,9 @@ def read_telemetry(days):
             intervals[-1][1] = next_t*1000
         else:
             intervals.append([t*1000,next_t*1000,state])
-    return {'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+    with closing(telemetry_db()) as db:
+        cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
+    return {'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
@@ -456,11 +459,27 @@ def cycle(cfg, dry_run=False):
     # Not all systems support deep sleep. Let rtcwake select the available mode.
     __import__('power_events').emit('SLEEP_STARTED', battery_percent=read_int(cfg['battery_path']), duration_minutes=minutes, reason='Достигнут порог автоматического сна')
     log.info('Requesting RTC suspend for %s minutes',minutes)
+    before = None
+    try:
+        before = __import__('battery_info').snapshot(cfg['battery_path'])
+    except Exception:
+        log.warning('Sleep telemetry snapshot unavailable')
+    sleep_start = int(time.time())
+    sleep_clock = time.clock_gettime(time.CLOCK_BOOTTIME)
     try:
         run('rtcwake','-m','mem','-s',str(minutes*60),timeout=minutes*60+300)
     except (OSError,subprocess.SubprocessError) as e:
         log.error('Suspend/wake failed: %s',e)
         return False
+    try:
+        from contextlib import closing
+        elapsed = time.clock_gettime(time.CLOCK_BOOTTIME)-sleep_clock
+        after = __import__('battery_info').snapshot(cfg['battery_path'])
+        if before is not None:
+            with closing(telemetry_db()) as db, db:
+                db.execute('INSERT OR REPLACE INTO sleep_cycles VALUES (?,?,?,?,?,?,?,?,?)', (sleep_start,int(time.time()),minutes,before.get('capacity_percent'),after.get('capacity_percent'),before.get('energy_now_wh'),after.get('energy_now_wh'),int(ac_online(cfg)),elapsed))
+    except Exception:
+        log.warning('Sleep telemetry recording unavailable', exc_info=True)
     __import__('power_events').emit('SERVER_WOKE', battery_percent=read_int(cfg['battery_path']), reason='Возврат из rtcwake')
     # A successful RTC wake requests an immediate full cycle, including AC and battery checks.
     # Do not recurse: the main loop reloads configuration and rechecks guest recovery state.
