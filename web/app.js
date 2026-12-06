@@ -349,7 +349,7 @@ for(const [i,name] of tabs.entries()){
 }
 function showLogin(show){el('login-panel').hidden=!show;el('dashboard').hidden=show}
 async function checkSession(){try{const s=await request('session');csrf=s.csrf||'';showLogin(!s.authenticated);el('oidc-login').hidden=!s.oidc_enabled;el('username').parentElement.hidden=!s.local_login_enabled;el('password').parentElement.hidden=!s.local_login_enabled;el('login').hidden=!s.local_login_enabled;if(s.authenticated)await refresh()}catch(e){showLogin(true);el('login-error').textContent=e.message}}
-async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);markUpdated();renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
+async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);markUpdated();loadTelemetry();renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
 el('oidc-login').onclick=()=>{window.location.assign('/auth/oidc/start')};
 el('login').onclick=()=>busy('login',async()=>{try{const r=await request('login',{username:el('username').value,password:el('password').value});csrf=r.csrf;el('password').value='';el('login-error').textContent='';showLogin(false);await refresh()}catch(e){el('login-error').textContent=e.message}});
 el('logout').onclick=()=>busy('logout',async()=>{try{await request('logout',{})}finally{csrf='';showLogin(true)}});
@@ -389,21 +389,22 @@ function renderDisks(){
   card.append(name,detail,state);root.append(card);
  }
 }
-const telemetry=[];
+let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+el('telemetry-range').onchange=loadTelemetry;
 function renderTelemetry(root,status){
+ latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
  const power=status.battery_info?.power_w==null?NaN:Number(status.battery_info.power_w);
- const now=Date.now();
- if(Number.isFinite(percent)&&percent>=0&&percent<=100&&(!telemetry.length||now-telemetry.at(-1).t>=10000))telemetry.push({t:now,p:percent,w:power});
- while(telemetry.length>240)telemetry.shift();
+
  const hero=document.createElement('div');hero.className='battery-hero';
  const gauge=document.createElement('div');gauge.className='battery-gauge';gauge.style.setProperty('--level',(Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0)+'%');gauge.style.setProperty('--gauge-color',percent<=20?'#ef7777':percent<=35?'#d99b40':'var(--green)');
  const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
  for(const [key,title,unit,max] of [['p','Динамика заряда','%',100],['w','Мощность аккумулятора',' Вт',Math.max(1,...telemetry.map(x=>Number.isFinite(x.w)?Math.abs(x.w):0))]]){
-  const panel=document.createElement('div');panel.className='chart-panel';const h=document.createElement('h3');h.textContent=title;const caption=document.createElement('small');caption.textContent='Измерения текущей сессии · до 240 точек';panel.append(h,caption);
-  const data=telemetry.filter(x=>Number.isFinite(x[key]));
-  if(data.length<2){const p=document.createElement('p');p.textContent='Ожидание измерений…';panel.append(p);root.append(panel);continue}
+  const panel=document.createElement('div');panel.className='chart-panel';const h=document.createElement('h3');h.textContent=title;const caption=document.createElement('small');caption.textContent='История агента · выбранный период';panel.append(h,caption);
+  const data=telemetry.filter(x=>x[key]!=null&&Number.isFinite(x[key]));
+  if(data.length<2){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Недостаточно измерений за выбранный период';panel.append(p);root.append(panel);continue}
   const ns='http://www.w3.org/2000/svg';const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 170');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
   const min=key==='w'?Math.min(0,...data.map(x=>x.w)):0;
   const span=Math.max(1,max-min);
