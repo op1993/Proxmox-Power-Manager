@@ -352,10 +352,10 @@ def check_restored_services():
 
 
 
-def restore_guests(cfg):
+def restore_guests(cfg, allow_test_battery=False):
     saved = state()
     if saved is None: return
-    if not ac_online(cfg): return
+    if not ac_online(cfg) and not allow_test_battery: return
     if read_int(cfg['battery_path']) < cfg['minimum_restore_percent']:
         log.info('AC available; waiting for minimum battery charge before restore')
         return
@@ -418,11 +418,16 @@ def list_guests():
 
 def status(cfg):
     frequency = read_cpu_frequency()
+    try:
+        sleep_test = sleep_test_status()
+    except (OSError,ValueError,__import__('sqlite3').Error):
+        sleep_test = {'phase':'unavailable'}
     return dict(ac_online=ac_online(cfg), battery_percent=read_int(cfg['battery_path']),
                 enabled=cfg['enabled'], saved_state=state(),
                 running_containers=running_cts(), running_vms=running_vms(),
                 cpu_governors=read_cpu_governors(),
                 cpu_frequency=frequency,
+                sleep_test=sleep_test,
                 charge_control=__import__('charge_control').report(cfg),
                 battery_info=__import__('battery_info').snapshot(cfg['battery_path'],
                     cfg['charge_upper_percent'] if cfg['charge_control_enabled'] else 100))
@@ -568,6 +573,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, p REAL, w REAL, ac INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS estimates (t INTEGER PRIMARY KEY, remaining REAL, sleep REAL, low REAL, critical REAL, draw REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS sleep_cycles (t INTEGER PRIMARY KEY, wake INTEGER, planned INTEGER, before_p REAL, after_p REAL, before_wh REAL, after_wh REAL, ac INTEGER, elapsed REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS sleep_test (id INTEGER PRIMARY KEY CHECK(id=1), phase TEXT, report TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS sleep_wake_samples (t INTEGER PRIMARY KEY, sampled INTEGER, percent REAL, wh REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS health (t INTEGER PRIMARY KEY, health REAL, full REAL, temperature REAL, ram REAL, load1 REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS recovery (t INTEGER, kind TEXT, guest TEXT, seconds REAL, success INTEGER)')
@@ -663,9 +669,10 @@ def battery_usage(db, since, until=None, compare_modes=False):
 
 
 
-def latest_outage(db, now):
+def latest_outage(db, now, before=None):
     last_battery = db.execute(
-        'SELECT t,p FROM samples WHERE ac=0 ORDER BY t DESC LIMIT 1').fetchone()
+        'SELECT t,p FROM samples WHERE ac=0 AND t<? ORDER BY t DESC LIMIT 1',
+        (before if before is not None else now+1,)).fetchone()
     if last_battery is None:
         return None
     last_time, end_percent = last_battery
@@ -682,7 +689,7 @@ def latest_outage(db, now):
         events.append({'timestamp_ms': restored*1000, 'type': 'AC_RESTORED'})
     recoveries = db.execute(
         'SELECT t,kind,guest,success FROM recovery WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 100',
-        (restored, min(now,restored+900))).fetchall() if restored is not None else []
+        (restored, min(before if before is not None else now,restored+900))).fetchall() if restored is not None else []
     for t, kind, guest, success in recoveries:
         events.append({'timestamp_ms': t*1000,'type': 'GUEST_START',
                        'reason': f'{kind.upper()} {guest}', 'success': success})
@@ -695,7 +702,8 @@ def latest_outage(db, now):
     return {'start_ms': start*1000, 'end_ms': end*1000, 'ongoing': restored is None,
             'start_percent': start_percent,'end_percent': end_percent,
             'start_observed': previous_ac is not None,
-            'last_battery_ms': last_time*1000, 'usage': usage,'events': events}
+            'last_battery_ms': last_time*1000, 'usage': usage,'events': events,
+            'guest_attempts':len(recoveries), 'guest_successes':sum(bool(row[3]) for row in recoveries)}
 
 
 
@@ -734,6 +742,13 @@ def read_telemetry(days):
         now = int(time.time())
         usage = battery_usage(db, now-days*86400, now, compare_modes=True)
         outage = latest_outage(db, now)
+        outages = []
+        previous = outage
+        for _ in range(10):
+            if previous is None:
+                break
+            outages.append({key:value for key,value in previous.items() if key != 'events'})
+            previous = latest_outage(db,now,before=previous['start_ms']//1000)
     intervals = []
     for (t, ac), (next_t, next_ac) in zip(power_rows, power_rows[1:]):
         # Do not infer grid state across sleep, missing samples or transitions.
@@ -799,7 +814,7 @@ def read_telemetry(days):
         outage['events'] = sorted(
             recorded + [event for event in outage['events'] if event['type'] not in observed_types],
             key=lambda event: event['timestamp_ms'])
-    return {'outage': outage, 'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw','cpu_mhz','cpu_mode'),(row[0]*1000,*row[1:]))) for row in rows]}
+    return {'outage': outage, 'outages': outages, 'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw','cpu_mhz','cpu_mode'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
 
@@ -926,9 +941,14 @@ def cycle(cfg, dry_run=False):
     current_percent = read_int(cfg['battery_path'])
     if current_percent <= cfg['critical_threshold']:
         critical(cfg, current_percent); return
+    return suspend_and_measure(cfg, minutes, 'Достигнут порог автоматического сна')['woke']
+
+
+def suspend_and_measure(cfg, minutes, reason):
     # Not all systems support deep sleep. Let rtcwake select the available mode.
-    __import__('power_events').emit('SLEEP_STARTED', battery_percent=read_int(cfg['battery_path']), duration_minutes=minutes, reason='Достигнут порог автоматического сна')
+    __import__('power_events').emit('SLEEP_STARTED', battery_percent=read_int(cfg['battery_path']), duration_minutes=minutes, reason=reason)
     log.info('Requesting RTC suspend for %s minutes',minutes)
+    report = {}
     before = None
     try:
         before = __import__('battery_info').snapshot(cfg['battery_path'])
@@ -943,17 +963,22 @@ def cycle(cfg, dry_run=False):
         log.error('Suspend/wake failed: %s',e)
         failure = (getattr(e, 'stderr', '') or '').strip()
         __import__('power_events').emit('SLEEP_FAILED', reason=failure[:250] or 'Ошибка команды rtcwake')
-        return False
+        return {'woke':False,'reason':'Ошибка rtcwake'}
     wake = int(time.time())
     elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - sleep_clock
-    if elapsed - (time.monotonic() - awake_clock) < 1:
+    suspended = elapsed - (time.monotonic() - awake_clock)
+    if suspended < 1:
         log.warning('rtcwake returned without a measurable suspend')
         __import__('power_events').emit('SLEEP_FAILED', reason='rtcwake завершилась без подтверждённого сна')
-        return False
+        return {'woke':False,'reason':'Команда завершилась без подтверждённого сна'}
+    report = {'woke':True,'elapsed':round(elapsed),'suspended_seconds':round(suspended),
+              'before':before.get('capacity_percent') if before else None}
     try:
         from contextlib import closing
         after = __import__('battery_info').snapshot(cfg['battery_path'])
         on_ac = ac_online(cfg)
+        report['after'] = after.get('capacity_percent')
+        report['on_ac'] = on_ac
         if before is not None:
             settled = None
             try:
@@ -966,6 +991,7 @@ def cycle(cfg, dry_run=False):
                             after.get('capacity_percent'),before.get('energy_now_wh'),
                             after.get('energy_now_wh'),int(on_ac),elapsed))
                 if settled is not None:
+                    report['settled'] = settled[1]
                     db.execute('INSERT OR REPLACE INTO sleep_wake_samples VALUES (?,?,?,?)',
                                (sleep_start, *settled))
     except Exception:
@@ -973,7 +999,92 @@ def cycle(cfg, dry_run=False):
     __import__('power_events').emit('SERVER_WOKE', battery_percent=read_int(cfg['battery_path']), reason='Возврат из rtcwake')
     # A successful RTC wake requests an immediate full cycle, including AC and battery checks.
     # Do not recurse: the main loop reloads configuration and rechecks guest recovery state.
+    return report
+
+
+def sleep_test_status():
+    from contextlib import closing
+    with closing(telemetry_db()) as db:
+        row = db.execute('SELECT phase,report FROM sleep_test WHERE id=1').fetchone()
+    return {**json.loads(row[1]), 'phase': row[0]} if row else {'phase':'idle'}
+
+
+def queue_sleep_test():
+    from contextlib import closing
+    cfg = load_config()
+    if STATE.exists():
+        raise ValueError('Сначала завершите текущее восстановление гостей')
+    if not ac_online(cfg) and read_int(cfg['battery_path']) <= max(cfg['sleep_threshold'],cfg['minimum_restore_percent']):
+        raise ValueError('Для теста от батареи нужен заряд выше порога сна и восстановления')
+    report = {'requested':int(time.time()),'minutes':2}
+    with closing(telemetry_db()) as db, db:
+        changed = db.execute(
+            "INSERT INTO sleep_test VALUES(1,'queued',?) ON CONFLICT(id) DO UPDATE SET "
+            "phase=excluded.phase,report=excluded.report WHERE sleep_test.phase NOT IN ('queued','running')",
+            (json.dumps(report),)).rowcount
+    if not changed:
+        raise ValueError('Тест уже запланирован или выполняется')
+    return {'phase':'queued', **report}
+
+
+def save_sleep_test(phase, report):
+    from contextlib import closing
+    with closing(telemetry_db()) as db, db:
+        db.execute('UPDATE sleep_test SET phase=?,report=? WHERE id=1', (phase,json.dumps(report)))
+
+
+def process_sleep_test(cfg):
+    job = sleep_test_status()
+    if job['phase'] == 'waiting_recovery' and not STATE.exists():
+        job.update(recovered=True)
+        save_sleep_test('finished', job)
+        return False
+    if job['phase'] != 'queued' or time.time() - job['requested'] < 10:
+        return False
+    report = {key:job[key] for key in ('requested','minutes')}
+    save_sleep_test('running', report)
+    if time.time() - job['requested'] > max(600,cfg['check_seconds']+60) or STATE.exists():
+        report['reason'] = 'Заявка устарела или уже идёт восстановление гостей'
+        save_sleep_test('finished', report)
+        return True
+
+    try:
+        on_ac = ac_online(cfg)
+        floor = max(cfg['sleep_threshold'],cfg['minimum_restore_percent'])
+        if not on_ac and read_int(cfg['battery_path']) <= floor:
+            report['reason'] = 'Заряд недостаточен для теста от батареи'
+        elif not on_ac and not __import__('router_dns_sync').sync(False):
+            report['reason'] = 'Резервный DNS не подтверждён'
+        elif not stop_guests(cfg, force=False):
+            report['reason'] = 'Часть гостей не удалось штатно остановить'
+        else:
+            report['power_before'] = 'ac' if ac_online(cfg) else 'battery'
+            if report['power_before'] == 'battery' and read_int(cfg['battery_path']) <= floor:
+                report['reason'] = 'Заряд снизился до порога сна перед тестом'
+            else:
+                if cfg['hdd_spindown_enabled']:
+                    hdd_stop(cfg)
+                if ac_online(cfg) != on_ac:
+                    report['reason'] = 'Источник питания изменился во время подготовки'
+                elif not on_ac and read_int(cfg['battery_path']) <= floor:
+                    report['reason'] = 'Заряд снизился до порога сна перед тестом'
+                else:
+                    report.update(suspend_and_measure(cfg, 2, 'Ручной тест RTC'))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        log.exception('Manual RTC test failed')
+        report['reason'] = 'Ошибка подготовки или выполнения теста; подробности в журнале PPM'
+    pending_recovery = STATE.exists()
+    if pending_recovery:
+        try:
+            restore_guests(cfg, allow_test_battery=read_int(cfg['battery_path']) > floor)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            log.exception('Guest recovery after RTC test failed')
+    if pending_recovery:
+        report['recovered'] = not STATE.exists()
+    report['finished'] = int(time.time())
+    save_sleep_test('waiting_recovery' if STATE.exists() else 'finished', report)
     return True
+
 
 
 def main():
@@ -989,9 +1100,24 @@ def main():
         if args.command=='restore': restore_guests(cfg); return
         if args.command in ('once','dry-run'):
             cycle(cfg,dry_run=args.command=='dry-run'); return
+        try:
+            job = sleep_test_status()
+            if job['phase'] == 'running':
+                job['reason'] = 'Агент перезапустился во время теста'
+                save_sleep_test('waiting_recovery' if STATE.exists() else 'finished', job)
+        except (OSError,ValueError,__import__('sqlite3').Error):
+            log.warning('Manual RTC test state unavailable', exc_info=True)
         while True:
             woke = False
-            try: woke = cycle(load_config()) is True
+            try:
+                cfg = load_config()
+                try:
+                    handled = process_sleep_test(cfg)
+                except (OSError,ValueError,__import__('sqlite3').Error):
+                    log.warning('Manual RTC test state unavailable', exc_info=True)
+                    handled = False
+                if not handled:
+                    woke = cycle(cfg) is True
             except Exception: log.exception('Cycle failed')
             if woke:
                 log.info('RTC wake completed; checking AC and battery immediately')

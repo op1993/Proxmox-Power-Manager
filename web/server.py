@@ -61,7 +61,8 @@ def audit_events(date):
 def call(command, payload=None):
     routes = {'telemetry': ('POST', '/v1/telemetry'), 'status': ('GET', '/v1/status'), 'config': ('GET', '/v1/config'),
               'update': ('POST', '/v1/config'), 'dry-run': ('POST', '/v1/dry-run'), 'history': ('GET', '/v1/history'), 'history-date': ('POST', '/v1/history/date'), 'router-history': ('GET', '/v1/router/history'), 'telegram-config': ('GET', '/v1/telegram/config'), 'telegram-update': ('POST', '/v1/telegram/config'), 'telegram-test': ('POST', '/v1/telegram/test'), 'hdd-start': ('POST', '/v1/hdd/start'), 'hdd-list': ('GET', '/v1/hdd/disks'),
-              'release-status': ('GET', '/v1/release'), 'release-update': ('POST', '/v1/release')}
+              'release-status': ('GET', '/v1/release'), 'release-update': ('POST', '/v1/release'),
+              'sleep-test': ('POST', '/v1/sleep-test')}
     method, path = routes[command]
     token = pathlib.Path(API_TOKEN_FILE).read_text().strip()
     data = json.dumps(payload if payload is not None else {}).encode() if method == 'POST' else None
@@ -275,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == '/api/release':
                 return self.send_json(202, call('release-update', payload))
+            if self.path == '/api/sleep-test':
+                return self.send_json(202, call('sleep-test', payload))
             if self.path == '/api/logs/clear':
                 if payload: raise ValueError('Unexpected parameters')
                 with AUDIT_LOCK, audit_db() as db:

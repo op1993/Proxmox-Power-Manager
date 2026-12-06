@@ -68,6 +68,11 @@ def execute(action, changes=None):
         fields = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
         return {'enabled': allowed, 'state': fields.get('ActiveState', 'unknown'),
                 'result': fields.get('Result', '')}
+    if action == 'sleep-test':
+        if changes != {}:
+            raise ValueError('Unexpected sleep test parameters')
+        from power_manager import queue_sleep_test
+        return queue_sleep_test()
     if action == 'telemetry':
         import power_manager
         if not isinstance(changes, dict) or set(changes) != {'days'}: raise ValueError('Expected days')

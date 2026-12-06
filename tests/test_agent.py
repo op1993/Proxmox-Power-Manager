@@ -12,6 +12,33 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_manual_sleep_test_runs_once_and_records_recovery(self):
+        cfg = ppm.validate({})
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(ppm, 'TELEMETRY', Path(directory) / 'telemetry.sqlite3'), \
+             patch.object(ppm, 'STATE', Path(directory) / 'state.json'), \
+             patch.object(ppm, 'load_config', return_value=cfg), \
+             patch.object(ppm, 'ac_online', return_value=True), \
+             patch.object(ppm, 'read_int', return_value=80), \
+             patch.object(ppm, 'stop_guests', side_effect=lambda *a, **k: ppm.STATE.touch() or True) as stop, \
+             patch.object(ppm, 'restore_guests', side_effect=lambda *a, **k: ppm.STATE.unlink()) as restore, \
+             patch.object(ppm, 'suspend_and_measure', return_value={'woke':True,'suspended_seconds':120}) as suspend, \
+             patch.object(ppm.time, 'time', return_value=1000) as current_time:
+            self.assertEqual(ppm.queue_sleep_test()['phase'], 'queued')
+            with self.assertRaises(ValueError):
+                ppm.queue_sleep_test()
+            self.assertFalse(ppm.process_sleep_test(cfg))
+            current_time.return_value = 1011
+            self.assertTrue(ppm.process_sleep_test(cfg))
+            self.assertFalse(ppm.process_sleep_test(cfg))
+            stop.assert_called_once_with(cfg, force=False)
+            suspend.assert_called_once_with(cfg, 2, 'Ручной тест RTC')
+            restore.assert_called_once()
+            report = ppm.sleep_test_status()
+            self.assertEqual(report['phase'], 'finished')
+            self.assertTrue(report['recovered'])
+
+
     def test_latest_outage_and_profile_power_use_battery_samples(self):
         from contextlib import closing
 

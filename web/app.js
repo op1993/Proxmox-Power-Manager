@@ -560,8 +560,8 @@ function renderSmart() {
  }
  enableChartControls(root);
 }
-let telemetry=[];let latestOutage=null;let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;latestOutage=result.outage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;latestOutage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+let telemetry=[];let latestOutage=null;let outageHistory=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;latestOutage=result.outage||null;outageHistory=result.outages||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;latestOutage=null;outageHistory=[];telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 let healthHistory=[],coreHistory=[],recoveryHistory=[];
@@ -1141,6 +1141,74 @@ async function focusOutageChart(timestamp) {
  el('status').querySelector('.telemetry-grid-primary')?.scrollIntoView({block:'start'});
 }
 
+function renderSleepTest(root, status) {
+ const panel = document.createElement('section');
+ panel.className = 'chart-panel';
+ const heading = document.createElement('h3');
+ heading.textContent = 'Тест сна и пробуждения';
+ const info = document.createElement('p');
+ const test = status.sleep_test || {phase:'unavailable'};
+ const number = value => Number.isFinite(value) ? value+'%' : '—';
+ const phases = {idle:'Тест ещё не запускался.',queued:'Тест запланирован. Агент запустит его в ближайшем цикле.',
+  running:'Тест выполняется.',waiting_recovery:'Восстановление гостей ещё не завершилось.',
+  unavailable:'Тест недоступен.'};
+ const result = [];
+ if (phases[test.phase]) result.push(phases[test.phase]);
+ if (test.reason) result.push(test.reason);
+ if (test.power_before) result.push(test.power_before==='ac'?'Тест от розетки':'Тест от батареи');
+ if (test.woke) result.push('Сон подтверждён · '+(test.suspended_seconds??test.elapsed)+' с');
+ if (test.woke) result.push('Заряд до сна '+number(test.before)+' · сразу '+number(test.after)+' · через 8 с '+number(test.settled));
+ if (test.recovered===true) result.push('Сохранённые гости восстановлены');
+ info.textContent = result.join(' · ') || 'Тест завершён.';
+ info.setAttribute('role','status');
+ const button = document.createElement('button');
+ button.type = 'button';
+ button.textContent = 'Запустить тест на 2 минуты';
+ button.disabled = ['queued','running','waiting_recovery','unavailable'].includes(test.phase) || Boolean(status.saved_state);
+ button.onclick = async () => {
+  if (!confirm('PPM штатно остановит LXC и VM и попробует усыпить сервер на 2 минуты. Веб-панель и сервисы на это время отключатся. Запустить тест?')) return;
+  button.disabled = true;
+  try {
+   await request('sleep-test',{});
+   info.textContent = phases.queued;
+  } catch(error) {
+   info.textContent = error.message;
+   button.disabled = false;
+  }
+ };
+ panel.append(heading,info,button);
+ root.append(panel);
+}
+
+let outageHistoryOpen = false;
+function renderOutageHistory(root) {
+ if (!outageHistory.length) return;
+ const section = document.createElement('details');section.className='chart-panel';
+ section.open=outageHistoryOpen;section.ontoggle=()=>{outageHistoryOpen=section.open};
+ const heading = document.createElement('summary');heading.textContent='История отключений';
+ const wrap=document.createElement('div');wrap.style.overflowX='auto';
+ const table=document.createElement('table');
+ const addRow=(values,tag)=>{
+  const row=document.createElement('tr');
+  for(const value of values){
+   const cell=document.createElement(tag);cell.textContent=value;row.append(cell);
+  }
+  table.append(row);
+ };
+ const timestamp=value=>new Date(value).toLocaleString('ru-RU');
+ const percent=value=>Number.isFinite(value)?value+'%':'—';
+ const wh=value=>Number.isFinite(value)?value.toFixed(2)+' Вт·ч':'—';
+ addRow(['Начало по замерам','Возврат питания','Длительность','Заряд','Работа от батареи','Сон','Успешные запуски гостей'],'th');
+ for(const outage of outageHistory){
+  const minutes=Math.round((outage.end_ms-outage.start_ms)/60000);
+  addRow([timestamp(outage.start_ms),outage.ongoing?'Не зафиксирован':timestamp(outage.end_ms),
+   Math.floor(minutes/60)+' ч '+minutes%60+' мин',percent(outage.start_percent)+' → '+percent(outage.end_percent),
+   wh(outage.usage.awake_wh),wh(outage.usage.asleep_wh),
+   outage.guest_attempts?outage.guest_successes+' из '+outage.guest_attempts:'Нет записей'],'td');
+ }
+ wrap.append(table);section.append(heading,wrap);root.append(section);
+}
+
 function renderOutageReport(root) {
  const panel = document.createElement('section');
  panel.className = 'chart-panel';
@@ -1215,6 +1283,8 @@ function renderTelemetry(root,status){
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
  renderBatteryHealth(root,status);
  renderOutageReport(root);
+ renderOutageHistory(root);
+ renderSleepTest(root,status);
  renderGridTimeline(root,Number(el('telemetry-range').value));
  const grid=document.createElement('div');grid.className='telemetry-grid telemetry-grid-primary';root.append(grid);
  const last=telemetry.at(-1);

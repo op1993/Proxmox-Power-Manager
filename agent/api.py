@@ -31,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_api(self, method):
         if not self.authorized():
             return self.respond(401, {'error': 'Unauthorized'})
-        routes = {('GET', '/v1/release'): 'release-status', ('POST', '/v1/release'): 'release-update',
+        routes = {('POST', '/v1/sleep-test'): 'sleep-test', ('GET', '/v1/release'): 'release-status', ('POST', '/v1/release'): 'release-update',
                   ('POST', '/v1/telemetry'): 'telemetry', ('GET', '/v1/status'): 'status', ('GET', '/v1/config'): 'config',
                   ('GET', '/v1/history'): 'history', ('POST', '/v1/history/date'): 'history-date', ('GET', '/v1/router/history'): 'router-history', ('GET', '/v1/telegram/config'): 'telegram-config', ('POST', '/v1/telegram/config'): 'telegram-update', ('POST', '/v1/telegram/test'): 'telegram-test', ('GET', '/v1/hdd/disks'): 'hdd-list', ('POST', '/v1/config'): 'update', ('POST', '/v1/dry-run'): 'dry-run', ('POST', '/v1/hdd/start'): 'hdd-start'}
         action = routes.get((method, self.path))
