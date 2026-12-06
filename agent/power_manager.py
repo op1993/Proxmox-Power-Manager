@@ -630,6 +630,30 @@ def battery_usage(db, since):
 
 
 
+def smart_indicators(raw_details):
+    """Extract supported health counters from a stored smartctl JSON sample."""
+    try:
+        details = json.loads(raw_details)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(details, dict):
+        return {}
+    indicators = {}
+    ata_ids = {5: 'reallocated', 197: 'pending', 198: 'uncorrectable', 199: 'crc_errors'}
+    for attribute in details.get('ata_smart_attributes', {}).get('table', []):
+        key = ata_ids.get(attribute.get('id'))
+        value = attribute.get('raw', {}).get('value')
+        if key and type(value) is int and value >= 0:
+            indicators[key] = value
+    nvme = details.get('nvme_smart_health_information_log', {})
+    for key in ('percentage_used', 'available_spare', 'media_errors', 'critical_warning'):
+        value = nvme.get(key)
+        if type(value) is int and value >= 0:
+            indicators[key] = value
+    return indicators
+
+
+
 def read_telemetry(days):
     from contextlib import closing
     if type(days) is not int or days not in (1,7,30):
@@ -648,7 +672,19 @@ def read_telemetry(days):
         else:
             intervals.append([t*1000,next_t*1000,state])
     with closing(telemetry_db()) as db:
-        smart = [dict(zip(('t','identity','device','passed','temperature'),row)) for row in db.execute('SELECT t,identity,device,passed,temperature FROM smart_history WHERE t>=? ORDER BY t DESC',(int(time.time())-days*86400,))]
+        since = int(time.time()) - days * 86400
+        smart = [dict(zip(('t','identity','device','passed','temperature'),row)) for row in db.execute('SELECT t,identity,device,passed,temperature FROM smart_history WHERE t>=? ORDER BY t DESC',(since,))]
+        smart_latest = db.execute(
+            'SELECT history.identity, history.t, history.details FROM smart_history AS history '
+            'JOIN (SELECT identity, MAX(t) AS t FROM smart_history WHERE t >= ? GROUP BY identity) '
+            'AS latest ON history.identity = latest.identity AND history.t = latest.t',
+            (since,)).fetchall()
+        indicators = {(identity, timestamp): smart_indicators(details)
+                      for identity, timestamp, details in smart_latest}
+        for sample in smart:
+            key = (sample['identity'], sample['t'])
+            if key in indicators:
+                sample['indicators'] = indicators[key]
         cores = [dict(zip(('t','core','usage'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(t),core,AVG(usage) FROM cpu_cores WHERE t>=? GROUP BY t / ?,core ORDER BY MAX(t),core',(int(time.time())-days*86400,bucket))]
         recovery = [dict(zip(('t','kind','guest','seconds','success'),row)) for row in db.execute('SELECT t,kind,guest,seconds,success FROM recovery WHERE t>=? ORDER BY t DESC LIMIT 500',(int(time.time())-days*86400,))]
         health = [dict(zip(('t','health','full','temperature','ram','load1','cpu','fan','battery_temp'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(h.t),AVG(h.health),AVG(h.full),AVG(h.temperature),AVG(h.ram),AVG(h.load1),AVG(x.cpu),AVG(x.fan),AVG(b.temperature) FROM health h LEFT JOIN hardware x ON x.t=h.t LEFT JOIN battery_temperature b ON b.t=h.t WHERE h.t>=? GROUP BY h.t / ? ORDER BY MAX(h.t)',(int(time.time())-days*86400,bucket))]

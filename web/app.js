@@ -493,13 +493,35 @@ function renderSmart() {
   const card = add(root, 'div', '');
   card.className = 'disk-card';
   add(card, 'strong', latest.device);
-  const status = latest.passed === 1 ? 'Исправен' : latest.passed === 0 ? 'SMART сообщает об ошибке' : 'Статус неизвестен';
+  const status = latest.passed === 1 ? 'Общая проверка SMART пройдена' : latest.passed === 0 ? 'SMART сообщает об ошибке' : 'Статус неизвестен';
   const health = add(card, 'p', status);
   health.className = latest.passed === 1 ? 'state-good' : 'state-warn';
   add(card, 'small', 'Последний опрос · ' + new Date(latest.t * 1000).toLocaleString('ru-RU'));
   const points = samples.filter(sample => Number.isFinite(sample.temperature));
   const reading = points.at(-1);
   add(card, 'p', reading ? reading.temperature + ' °C · ' + new Date(reading.t * 1000).toLocaleString('ru-RU') : 'Нет данных о температуре');
+  const metrics = [
+   ['reallocated', 'Переназначенные секторы', '', false],
+   ['pending', 'Секторы в ожидании переназначения', '', true],
+   ['uncorrectable', 'Неисправимые секторы', '', true],
+   ['crc_errors', 'Ошибки интерфейса CRC', '', false],
+   ['percentage_used', 'Использовано ресурса NVMe', '%', false],
+   ['available_spare', 'Резерв NVMe', '%', false],
+   ['media_errors', 'Ошибки носителя NVMe', '', true],
+   ['critical_warning', 'Код критического предупреждения NVMe', '', true],
+  ];
+  const details = latest.indicators || {};
+  const available = metrics.filter(([key]) => Number.isFinite(details[key]));
+  if (available.length) {
+   const list = add(card, 'ul', '');
+   for (const [key, label, unit, warn] of available) {
+    const value = details[key];
+    const item = add(list, 'li', label + ' · ' + value.toLocaleString('ru-RU') + unit);
+    if (warn && value > 0) item.className = 'state-warn';
+   }
+  } else {
+   add(card, 'p', 'Подробные показатели SMART недоступны');
+  }
   if (!reading) continue;
   const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   chart.setAttribute('viewBox', '0 0 600 120');

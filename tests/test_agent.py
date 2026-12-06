@@ -12,6 +12,22 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_smart_indicators_preserve_zero_and_omit_unavailable_values(self):
+        import json
+
+        details = {
+            'ata_smart_attributes': {'table': [
+                {'id': 5, 'raw': {'value': 0}}, {'id': 197, 'raw': {'value': 3}},
+                {'id': 198, 'raw': {}}, {'id': 200, 'raw': {'value': 21}}]},
+            'nvme_smart_health_information_log': {
+                'percentage_used': 4, 'media_errors': 0, 'critical_warning': 0},
+        }
+        self.assertEqual(ppm.smart_indicators(json.dumps(details)), {
+            'reallocated': 0, 'pending': 3, 'percentage_used': 4,
+            'media_errors': 0, 'critical_warning': 0})
+        self.assertEqual(ppm.smart_indicators('invalid'), {})
+
+
     def test_cpu_power_mode_changes_supported_policies(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
