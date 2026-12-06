@@ -390,18 +390,32 @@ function renderTelemetry(root,status){
  const gauge=document.createElement('div');gauge.className='battery-gauge';gauge.style.setProperty('--level',(Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0)+'%');gauge.style.setProperty('--gauge-color',percent<=20?'#ef7777':percent<=35?'#d99b40':'var(--green)');
  const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
- for(const [key,title,unit,max] of [['p','Динамика заряда','%',100],['w','Мощность аккумулятора',' Вт',Math.max(1,...telemetry.map(x=>Number.isFinite(x.w)?Math.abs(x.w):0))]]){
-  const panel=document.createElement('div');panel.className='chart-panel';const h=document.createElement('h3');h.textContent=title;const caption=document.createElement('small');caption.textContent='История агента · выбранный период';panel.append(h,caption);
-  const data=telemetry.filter(x=>x[key]!=null&&Number.isFinite(x[key]));
-  if(data.length<2){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Недостаточно измерений за выбранный период';panel.append(p);root.append(panel);continue}
-  const ns='http://www.w3.org/2000/svg';const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 170');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
-  const min=key==='w'?Math.min(0,...data.map(x=>x.w)):0;
-  const span=Math.max(1,max-min);
-  for(let i=0;i<=4;i++){const y=10+i*35;const line=document.createElementNS(ns,'line');line.setAttribute('x1','45');line.setAttribute('x2','590');line.setAttribute('y1',y);line.setAttribute('y2',y);line.setAttribute('stroke','var(--border)');svg.append(line);const label=document.createElementNS(ns,'text');label.setAttribute('x','0');label.setAttribute('y',y+4);label.setAttribute('fill','var(--muted)');label.setAttribute('font-size','10');label.textContent=Math.round(max-i*span/4)+unit;svg.append(label)}
-  const line=document.createElementNS(ns,'polyline');line.setAttribute('points',data.map(x=>(45+545*(x.t-data[0].t)/Math.max(1,data.at(-1).t-data[0].t))+','+(150-140*(x[key]-min)/span)).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','var(--accent)');line.setAttribute('stroke-width','2.5');svg.append(line);
-  for(const [x,point,anchor] of [[45,data[0],'start'],[590,data.at(-1),'end']]){const label=document.createElementNS(ns,'text');label.setAttribute('x',x);label.setAttribute('y','166');label.setAttribute('text-anchor',anchor);label.setAttribute('fill','var(--muted)');label.setAttribute('font-size','10');label.textContent=new Date(point.t).toLocaleTimeString('ru-RU');svg.append(label)}
-  panel.append(svg);root.append(panel);
+ const grid=document.createElement('div');grid.className='telemetry-grid';root.append(grid);
+ const last=telemetry.at(-1);
+ const fmt=v=>Number.isFinite(v)?Math.floor(v/60)+' ч '+Math.round(v%60)+' мин':'—';
+ const range=Number(el('telemetry-range').value),gap=({1:60,7:600,30:3600}[range]||60)*3000;
+ const start=telemetry[0]?.t||Date.now(),end=last?.t||start+1;
+ for(const [key,title,unit] of [['p','Динамика заряда','%'],['w','Мощность аккумулятора',' Вт'],['remaining','До полного разряда',' мин'],['sleep','До автоматического сна',' мин']]){
+  const panel=document.createElement('div');panel.className='chart-panel';grid.append(panel);
+  const h=document.createElement('h3');h.textContent=title;panel.append(h);
+  const value=document.createElement('strong');value.textContent=key==='p'?(Number.isFinite(percent)?percent+'%':'—'):key==='w'?(Number.isFinite(power)?power+' Вт':'—'):status.ac_online?'Питание от сети':fmt(last?.[key]);panel.append(value);
+  const caption=document.createElement('p');caption.className='settings-hint';caption.textContent=key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период';panel.append(caption);
+  const data=telemetry.filter(x=>Number.isFinite(x[key]));
+  if(!data.length){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Нет измерений за выбранный период';panel.append(p);continue}
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
+  const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
+  const max=key==='p'?100:Math.max(1,...data.map(x=>x[key])),min=Math.min(0,...data.map(x=>x[key])),span=Math.max(1,max-min);
+  const px=t=>45+545*(t-start)/Math.max(1,end-start),py=v=>150-140*(v-min)/span;
+  for(let i=0;i<telemetry.length-1;i++){const a=telemetry[i],b=telemetry[i+1];if(a.ac===0&&b.t-a.t<=gap)add('rect',{x:px(a.t),y:10,width:px(b.t)-px(a.t),height:140,fill:'#d97757',opacity:'.12'})}
+  for(let i=0;i<=4;i++){const y=10+i*35;add('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});add('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Math.round(max-i*span/4)+unit}
+  let segment=[],prev=null;
+  const flush=()=>{if(segment.length>1)add('polyline',{points:segment.join(' '),fill:'none',stroke:'var(--accent)','stroke-width':2.5});segment=[]};
+  for(const point of telemetry){if(!Number.isFinite(point[key])||(prev&&point.t-prev.t>gap))flush();if(Number.isFinite(point[key])){segment.push(px(point.t)+','+py(point[key]));const dot=add('circle',{cx:px(point.t),cy:py(point[key]),r:2.5,fill:'var(--accent)'});add('title',{},dot).textContent=new Date(point.t).toLocaleString('ru-RU')+' · '+(key==='sleep'||key==='remaining'?fmt(point[key]):point[key].toFixed(1)+unit)}prev=point}flush();
+  for(const [x,t,anchor] of [[45,start,'start'],[590,end,'end']])add('text',{x,y:168,'text-anchor':anchor,fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  panel.append(svg);
  }
+ if(!status.ac_online&&last){const summary=document.createElement('p');summary.className='settings-hint';summary.textContent='Средняя мощность разряда: '+(Number.isFinite(last.draw)?last.draw.toFixed(2)+' Вт':'—')+' · До экономного порога: '+fmt(last.low)+' · До критического порога: '+fmt(last.critical);root.append(summary)}
+
 }
 el('storage-save').onclick=()=>busy('storage-save',async()=>{
  const enabled=el('cfg-hdd_spindown_enabled')?.checked;
