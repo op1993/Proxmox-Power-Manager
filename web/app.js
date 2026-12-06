@@ -472,19 +472,21 @@ function renderTelemetry(root,status){
   const panel=document.createElement('div');panel.className='chart-panel';grid.append(panel);
   const h=document.createElement('h3');h.textContent=title;panel.append(h);
   const value=document.createElement('strong');value.textContent=key==='p'?(Number.isFinite(percent)?percent+'%':'—'):key==='w'?(Number.isFinite(power)?power+' Вт':'—'):status.ac_online?'Питание от сети':fmt(last?.[key]);panel.append(value);
-  const caption=document.createElement('p');caption.className='settings-hint';caption.textContent=key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период';panel.append(caption);
+  const caption=document.createElement('p');caption.className='settings-hint';caption.textContent=(key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период')+' · Точек: '+telemetry.filter(x=>Number.isFinite(x[key])).length+' / '+telemetry.length+(range===1?'':' (агрегировано)');panel.append(caption);
   const data=telemetry.filter(x=>Number.isFinite(x[key]));
   if(!data.length){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Нет измерений за выбранный период';panel.append(p);continue}
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
   const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
   const max=key==='p'?100:Math.max(1,...data.map(x=>x[key])),min=Math.min(0,...data.map(x=>x[key])),span=Math.max(1,max-min);
   const px=t=>45+545*(t-start)/Math.max(1,end-start),py=v=>150-140*(v-min)/span;
-  for(let i=0;i<telemetry.length-1;i++){const a=telemetry[i],b=telemetry[i+1];if(a.ac===0&&b.t-a.t<=gap)add('rect',{x:px(a.t),y:10,width:px(b.t)-px(a.t),height:140,fill:'#d97757',opacity:'.12'})}
+  for(const [a,b,state] of gridIntervals){const left=Math.max(start,a),right=Math.min(end,b);if(state===0&&right>left)add('rect',{x:px(left),y:10,width:px(right)-px(left),height:140,fill:'#d97757',opacity:'.12'})}
   for(let i=0;i<=4;i++){const y=10+i*35;add('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});add('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Math.round(max-i*span/4)+unit}
+  const tickCount=range===1?5:4;
+  for(let i=0;i<=tickCount;i++){const t=start+(end-start)*i/tickCount,x=px(t);add('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});add('text',{x,y:168,'text-anchor':i===0?'start':i===tickCount?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
   let segment=[],prev=null;
   const flush=()=>{if(segment.length>1)add('polyline',{points:segment.join(' '),fill:'none',stroke:'var(--accent)','stroke-width':2.5});segment=[]};
-  for(const point of telemetry){if(!Number.isFinite(point[key])||(prev&&point.t-prev.t>gap))flush();if(Number.isFinite(point[key])){segment.push(px(point.t)+','+py(point[key]));const dot=add('circle',{cx:px(point.t),cy:py(point[key]),r:2.5,fill:'var(--accent)'});add('title',{},dot).textContent=new Date(point.t).toLocaleString('ru-RU')+' · '+(key==='sleep'||key==='remaining'?fmt(point[key]):point[key].toFixed(1)+unit)}prev=point}flush();
-  for(const [x,t,anchor] of [[45,start,'start'],[590,end,'end']])add('text',{x,y:168,'text-anchor':anchor,fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  for(const point of telemetry){if(!Number.isFinite(point[key])||(prev&&point.t-prev.t>gap))flush();if(Number.isFinite(point[key])){segment.push(px(point.t)+','+py(point[key]));}prev=point}flush();
+  for(const point of data){const dot=add('circle',{cx:px(point.t),cy:py(point[key]),r:data.length>300?1.5:3,fill:'var(--accent)',stroke:'var(--surface)','stroke-width':0.5});add('title',{},dot).textContent=new Date(point.t).toLocaleString('ru-RU')+' · '+(key==='sleep'||key==='remaining'?fmt(point[key]):point[key].toFixed(1)+unit)}
   panel.append(svg);
  }
  renderSleepAnalytics(root);
