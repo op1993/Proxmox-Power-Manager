@@ -69,6 +69,7 @@ def send(message, kind=None, force=False):
         with urlopen(req,timeout=5) as response:
             result=json.load(response)
         if not result.get('ok'): raise ValueError('Telegram API rejected message')
+        LOG.info('Telegram delivery succeeded')
         return True
     except Exception as exc:
         # Never include exception details: request URL contains the bot token.
