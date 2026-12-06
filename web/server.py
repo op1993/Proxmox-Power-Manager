@@ -262,6 +262,13 @@ class Handler(BaseHTTPRequestHandler):
                 cookie += '; Secure'
             return self.send_json(200, {'ok': True}, cookie)
         try:
+            if self.path == '/api/logs/clear':
+                if payload: raise ValueError('Unexpected parameters')
+                with AUDIT_LOCK, audit_db() as db:
+                    db.execute('DELETE FROM audit')
+                    db.commit()
+                    db.execute('VACUUM')
+                return self.send_json(200, {'ok':True})
             if self.path == '/api/telemetry':
                 return self.send_json(200, call('telemetry', payload))
             if self.path == '/api/history/date':
