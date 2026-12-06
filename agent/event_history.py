@@ -20,7 +20,7 @@ def for_date(date_text):
     start = day.isoformat() + ' 00:00:00'
     end = (day + datetime.timedelta(days=1)).isoformat() + ' 00:00:00'
     result = subprocess.run(
-        ['journalctl', '-u', 'proxmox-power-manager.service', '-u', 'proxmox-power-manager-api.service',
+        ['journalctl', '--namespace=*', '-u', 'proxmox-power-manager.service', '-u', 'proxmox-power-manager-api.service',
          '--since', start, '--until', end, '--output=json', '--no-pager'],
         capture_output=True, text=True, timeout=15, check=True)
     events = []
@@ -28,6 +28,7 @@ def for_date(date_text):
         try:
             item = json.loads(line)
             message = item.get('MESSAGE', '')
+            if not isinstance(message, str): continue
             pos = message.find(PREFIX)
             if pos < 0:
                 if not isinstance(message, str): continue
