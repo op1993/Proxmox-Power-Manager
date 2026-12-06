@@ -417,11 +417,12 @@ def list_guests():
 
 
 def status(cfg):
+    frequency = read_cpu_frequency()
     return dict(ac_online=ac_online(cfg), battery_percent=read_int(cfg['battery_path']),
                 enabled=cfg['enabled'], saved_state=state(),
                 running_containers=running_cts(), running_vms=running_vms(),
                 cpu_governors=read_cpu_governors(),
-                cpu_frequency=read_cpu_frequency(),
+                cpu_frequency=frequency,
                 charge_control=__import__('charge_control').report(cfg),
                 battery_info=__import__('battery_info').snapshot(cfg['battery_path'],
                     cfg['charge_upper_percent'] if cfg['charge_control_enabled'] else 100))
@@ -741,7 +742,7 @@ CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
 def read_cpu_frequency():
     frequencies = []
     for policy in sorted(CPU_POLICIES.glob('policy*')):
-        for attribute in ('cpuinfo_cur_freq', 'scaling_cur_freq'):
+        for attribute in ('scaling_cur_freq', 'cpuinfo_cur_freq'):
             try:
                 khz = read_int(policy / attribute)
             except (OSError, ValueError):

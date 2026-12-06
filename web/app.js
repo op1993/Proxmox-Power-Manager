@@ -602,17 +602,23 @@ function renderExtraAnalytics(root){
  const range=Number(el('telemetry-range').value),gap=({1:60,7:600,30:3600}[range]||60)*3000;
  const start=healthHistory[0]?.t||Date.now(),end=Math.max(start+1,healthHistory.at(-1)?.t||start);
  for(const [key,label,unit] of [['temperature','Температура CPU / ACPI',' °C'],['battery_temp','Температура аккумулятора',' °C'],['cpu','Загрузка CPU','%'],['cpu_mhz','Средняя частота CPU',' МГц'],['ram','Использование RAM','%'],['fan','Вентилятор (макс. RPM)',' RPM'],['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['load1','Load average (1 мин)','']]){
- const card=document.createElement('div');card.className='chart-panel';grid.append(card);
+ const card=document.createElement('div');card.className=key==='cpu_mhz'?'chart-panel cpu-frequency-chart':'chart-panel';grid.append(card);
  const put=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;card.append(n);return n};
  const points=healthHistory.filter(p=>Number.isFinite(p[key]));put('h3',label);
  if(!points.length){put('p',key==='fan'?'Датчик оборотов недоступен или история ещё не накоплена':'Нет данных');continue}
  const values=points.map(p=>p[key]),min=Math.min(...values),max=Math.max(...values),last=values.at(-1),avg=values.reduce((a,b)=>a+b,0)/values.length;
- put('strong',last.toFixed(1)+unit);put('p','Мин: '+min.toFixed(1)+unit+' · Среднее: '+avg.toFixed(1)+unit+' · Макс: '+max.toFixed(1)+unit+' · Точек: '+points.length);
+ put('strong',last.toFixed(1)+unit);
+ if(key==='cpu_mhz') put('p','Последний замер · '+new Date(points.at(-1).t).toLocaleString('ru-RU'));
+ put('p','Мин: '+min.toFixed(1)+unit+' · Среднее: '+avg.toFixed(1)+unit+' · Макс: '+max.toFixed(1)+unit+' · Точек: '+points.length);
  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.setAttribute('role','img');svg.setAttribute('aria-label',label);svg.style.width='100%';
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
- const lo=Math.min(0,min),hi=['cpu','ram','health'].includes(key)?Math.max(100,max):Math.max(1,max),px=t=>55+535*(t-start)/(end-start),py=v=>150-140*(v-lo)/(hi-lo);
+ const first=key==='cpu_mhz'?points[0].t:start;
+ const lastTime=key==='cpu_mhz'?Math.max(first+1,points.at(-1).t):end;
+ const timeTicks=key==='cpu_mhz'&&points.length===1?1:4;
+ const lo=Math.min(0,min),hi=['cpu','ram','health'].includes(key)?Math.max(100,max):key==='cpu_mhz'?Math.max(400,Math.ceil(max/400)*400):Math.max(1,max);
+ const px=t=>55+535*(t-first)/(lastTime-first),py=v=>150-140*(v-lo)/(hi-lo);
  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=py(v);shape('line',{x1:55,x2:590,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Number(v.toFixed(1))+unit}
- for(let i=0;i<=4;i++){const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+ for(let i=0;i<=timeTicks;i++){const t=first+(lastTime-first)*i/timeTicks,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===timeTicks?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=key==='cpu_mhz'&&points.length===1&&i>0?'':new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
  let d='',prev=null;for(const p of healthHistory){if(!Number.isFinite(p[key])){prev=null;continue}d+=(prev===null||p.t-prev>gap?'M':'L')+px(p.t)+' '+py(p[key])+' ';prev=p.t}
  shape('path',{d,fill:'none',stroke:'var(--accent)','stroke-width':2});
  for(const p of points){const dot=shape('circle',{cx:px(p.t),cy:py(p[key]),r:points.length>300?1.5:3,fill:'var(--accent)'});shape('title',{},dot).textContent=new Date(p.t).toLocaleString('ru-RU')+' · '+p[key].toFixed(1)+unit}
@@ -628,7 +634,7 @@ function renderExtraAnalytics(root){
  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.style.width='100%';svg.setAttribute('role','img');svg.setAttribute('aria-label','Загрузка каждого логического CPU');
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
  const px=t=>45+545*(t-start)/(end-start),py=v=>150-1.4*v;
- for(let i=0;i<=4;i++){const y=py(i*25);shape('line',{x1:45,x2:right,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=i*25+'%';const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+ for(let i=0;i<=4;i++){const y=py(i*25);shape('line',{x1:45,x2:right,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=i*25+'%';const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===timeTicks?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=key==='cpu_mhz'&&points.length===1&&i>0?'':new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
  const legend=document.createElement('div');legend.style.display='flex';legend.style.flexWrap='wrap';legend.style.gap='12px';
  names.forEach((name,i)=>{const color='hsl('+((i*137.508+210)%360)+' 70% 48%)',rows=coreHistory.filter(p=>p.core===name&&Number.isFinite(p.usage));if(!rows.length)return;let d='',prev=null;for(const p of rows){d+=(prev===null||p.t-prev>gap?'M':'L')+px(p.t)+' '+py(p.usage)+' ';prev=p.t}const group=shape('g',{});shape('path',{d,fill:'none',stroke:color,'stroke-width':2},group);for(const p of rows){const dot=shape('circle',{cx:px(p.t),cy:py(p.usage),r:rows.length>300?1:2.5,fill:color},group);shape('title',{},dot).textContent=name.toUpperCase()+' · '+new Date(p.t).toLocaleString('ru-RU')+' · '+p.usage.toFixed(1)+'%'}const label=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.onchange=()=>{group.style.display=cb.checked?'':'none'};const text=document.createElement('span');text.style.color=color;text.textContent=name.toUpperCase()+' · '+rows.at(-1).usage.toFixed(1)+'%';label.append(cb,text);legend.append(label)});
  corePanel.append(legend,svg);
