@@ -12,6 +12,27 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_battery_usage_excludes_sleep_and_grid_transitions(self):
+        from contextlib import closing
+        import sqlite3
+
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE samples (t, ac, w)')
+            db.execute('CREATE TABLE sleep_cycles (t, wake, before_wh, after_wh, ac)')
+            db.executemany('INSERT INTO samples VALUES (?, ?, ?)', [
+                (10, 0, 12), (70, 0, 12), (130, 0, 12), (200, 0, 12),
+                (260, 1, 12), (500, 0, 12), (800, 0, 12)])
+            db.execute('INSERT INTO sleep_cycles VALUES (130, 200, 20, 19.5, 0)')
+            usage = ppm.battery_usage(db, 0)
+            self.assertAlmostEqual(usage['awake_wh'], 0.4)
+            self.assertEqual(usage['awake_seconds'], 120)
+            self.assertAlmostEqual(usage['asleep_wh'], 0.5)
+            self.assertEqual(usage['asleep_seconds'], 70)
+            empty = ppm.battery_usage(db, 801)
+            self.assertIsNone(empty['awake_wh'])
+            self.assertIsNone(empty['asleep_wh'])
+
+
     def test_force_stop_policy_defaults_safe(self):
         self.assertFalse(ppm.validate({})['force_stop_sleep'])
         self.assertFalse(ppm.validate({})['force_stop_low'])

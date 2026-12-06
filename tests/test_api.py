@@ -12,4 +12,11 @@ class ApiControlTest(unittest.TestCase):
     def test_reject_unsafe_configuration(self):
         cfg = {'enabled': False, 'critical_threshold': 8, 'low_threshold': 15, 'sleep_threshold': 30, 'normal_wake_minutes': 15, 'low_wake_minutes': 60, 'check_seconds': 60, 'shutdown_timeout': 120}
         with self.assertRaises(ValueError): control.validate(cfg, {'ac_path': '/tmp/evil'})
+    def test_release_update_rejects_caller_parameters(self):
+        with patch.object(control.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'Unexpected update parameters'):
+                control.execute('release-update', {'ref': 'other'})
+            run.assert_not_called()
+
+
 if __name__ == '__main__': unittest.main()
