@@ -378,8 +378,66 @@ function renderDisks(){
   card.append(name,detail,state);root.append(card);
  }
 }
+let smartHistory = [];
+function renderSmart() {
+ const root = el('storage-smart');
+ root.replaceChildren();
+ const add = (parent, tag, value) => {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  parent.append(node);
+  return node;
+ };
+ add(root, 'h3', 'Диагностика SMART');
+ if (telemetryError || !smartHistory.length) {
+  add(root, 'p', telemetryError ? 'История SMART недоступна' : 'Нет данных SMART за выбранный период');
+  return;
+ }
+ const disks = new Map();
+ for (const sample of smartHistory) {
+  const key = sample.identity || sample.device;
+  if (!disks.has(key)) disks.set(key, []);
+  disks.get(key).push(sample);
+ }
+ for (const samples of disks.values()) {
+  samples.sort((a, b) => a.t - b.t);
+  const latest = samples.at(-1);
+  const card = add(root, 'div', '');
+  card.className = 'disk-card';
+  add(card, 'strong', latest.device);
+  const status = latest.passed === 1 ? 'Исправен' : latest.passed === 0 ? 'SMART сообщает об ошибке' : 'Статус неизвестен';
+  const health = add(card, 'p', status);
+  health.className = latest.passed === 1 ? 'state-good' : 'state-warn';
+  add(card, 'small', 'Последний опрос · ' + new Date(latest.t * 1000).toLocaleString('ru-RU'));
+  const points = samples.filter(sample => Number.isFinite(sample.temperature));
+  const reading = points.at(-1);
+  add(card, 'p', reading ? reading.temperature + ' °C · ' + new Date(reading.t * 1000).toLocaleString('ru-RU') : 'Нет данных о температуре');
+  if (!reading) continue;
+  const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  chart.setAttribute('viewBox', '0 0 600 120');
+  chart.setAttribute('width', '100%');
+  chart.setAttribute('role', 'img');
+  chart.setAttribute('aria-label', 'История температуры ' + latest.device);
+  const minimum = Math.min(...points.map(sample => sample.temperature)) - 1;
+  const maximum = Math.max(...points.map(sample => sample.temperature)) + 1;
+  const start = samples[0].t;
+  const duration = Math.max(1, latest.t - start);
+  for (const sample of points) {
+   const dot = document.createElementNS(chart.namespaceURI, 'circle');
+   dot.setAttribute('cx', 10 + 580 * (sample.t - start) / duration);
+   dot.setAttribute('cy', 110 - 100 * (sample.temperature - minimum) / (maximum - minimum));
+   dot.setAttribute('r', 3);
+   dot.setAttribute('fill', 'var(--accent)');
+   const title = document.createElementNS(chart.namespaceURI, 'title');
+   title.textContent = sample.temperature + ' °C · ' + new Date(sample.t * 1000).toLocaleString('ru-RU');
+   dot.append(title);
+   chart.append(dot);
+  }
+  card.append(chart);
+ }
+}
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[],recoveryHistory=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[],recoveryHistory=[];smartHistory=[];telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 function renderGridTimeline(root,range){
