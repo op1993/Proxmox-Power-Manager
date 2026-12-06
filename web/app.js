@@ -379,8 +379,23 @@ function renderDisks(){
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
+let gridIntervals=[],gridTransitions=0;
+function renderGridTimeline(root,range){
+ const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
+ const h=document.createElement('h3');h.textContent='Доступность электросети';panel.append(h);
+ const end=Date.now(),start=end-range*86400000,total=end-start;
+ let on=0,off=0;
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 800 75');svg.setAttribute('role','img');svg.setAttribute('aria-label','История доступности электросети');
+ const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
+ add('rect',{x:10,y:10,width:780,height:30,rx:4,fill:'#9299a3'});
+ for(const [a,b,state] of gridIntervals){const left=Math.max(start,a),right=Math.min(end,b);if(right<=left||state==null)continue;const duration=right-left;if(state===1)on+=duration;else off+=duration;const rect=add('rect',{x:10+780*(left-start)/total,y:10,width:780*duration/total,height:30,fill:state===1?'#26966b':'#dc6666'});add('title',{},rect).textContent=(state===1?'Есть сеть':'Нет сети')+' · '+new Date(left).toLocaleString('ru-RU')+' — '+new Date(right).toLocaleString('ru-RU')}
+ for(let i=0;i<=4;i++)add('text',{x:10+780*i/4,y:60,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':11}).textContent=new Date(start+total*i/4).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+ const fmt=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+' ч '+m%60+' мин'};
+ const stats=document.createElement('p');stats.textContent='Есть сеть: '+fmt(on)+' · Нет сети: '+fmt(off)+' · Нет данных: '+fmt(Math.max(0,total-on-off))+' · Доступность по известным данным: '+(on+off?(100*on/(on+off)).toFixed(1)+'%':'—')+' · Зафиксировано отключений: '+gridTransitions;panel.append(stats,svg);
+ const legend=document.createElement('p');legend.className='settings-hint';legend.textContent='Зелёный — сеть есть · Красный — сеть отсутствует · Серый — нет данных или переход между измерениями';panel.append(legend);
+}
 function renderTelemetry(root,status){
  latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
@@ -390,6 +405,7 @@ function renderTelemetry(root,status){
  const gauge=document.createElement('div');gauge.className='battery-gauge';gauge.style.setProperty('--level',(Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0)+'%');gauge.style.setProperty('--gauge-color',percent<=20?'#ef7777':percent<=35?'#d99b40':'var(--green)');
  const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
+ renderGridTimeline(root,Number(el('telemetry-range').value));
  const grid=document.createElement('div');grid.className='telemetry-grid';root.append(grid);
  const last=telemetry.at(-1);
  const fmt=v=>Number.isFinite(v)?Math.floor(v/60)+' ч '+Math.round(v%60)+' мин':'—';
