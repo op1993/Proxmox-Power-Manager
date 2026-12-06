@@ -31,7 +31,7 @@ OIDC_PROOFS = {}
 PROOF_LOCK = threading.Lock()
 
 def call(command, payload=None):
-    routes = {'status': ('GET', '/v1/status'), 'config': ('GET', '/v1/config'),
+    routes = {'telemetry': ('POST', '/v1/telemetry'), 'status': ('GET', '/v1/status'), 'config': ('GET', '/v1/config'),
               'update': ('POST', '/v1/config'), 'dry-run': ('POST', '/v1/dry-run'), 'history': ('GET', '/v1/history'), 'history-date': ('POST', '/v1/history/date'), 'router-history': ('GET', '/v1/router/history'), 'telegram-config': ('GET', '/v1/telegram/config'), 'telegram-update': ('POST', '/v1/telegram/config'), 'telegram-test': ('POST', '/v1/telegram/test'), 'hdd-start': ('POST', '/v1/hdd/start'), 'hdd-list': ('GET', '/v1/hdd/disks')}
     method, path = routes[command]
     token = pathlib.Path(API_TOKEN_FILE).read_text().strip()
@@ -226,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
                 cookie += '; Secure'
             return self.send_json(200, {'ok': True}, cookie)
         try:
+            if self.path == '/api/telemetry':
+                return self.send_json(200, call('telemetry', payload))
             if self.path == '/api/history/date':
                 if set(payload) != {'date'} or not isinstance(payload['date'], str): raise ValueError('Invalid date')
                 return self.send_json(200, call('history-date', payload))
