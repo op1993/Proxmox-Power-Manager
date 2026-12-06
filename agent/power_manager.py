@@ -21,7 +21,7 @@ DEFAULTS = dict(enabled=False, sleep_threshold=30, low_threshold=15,
                 ac_path='/sys/class/power_supply/ADP0/online',
                 battery_path='/sys/class/power_supply/BAT0/capacity',
                 manage_vms=True, critical_action='poweroff',
-                minimum_restore_percent=0, charge_control_enabled=False,
+                minimum_restore_percent=0, charge_control_enabled=False, cpu_power_mode_enabled=False,
                 charge_upper_percent=80,
                 hdd_spindown_enabled=False, hdd_disks=[])
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', stream=sys.stdout)
@@ -47,6 +47,7 @@ def validate(cfg):
     for k in ('sleep_threshold','low_threshold','critical_threshold','normal_wake_minutes',
               'low_wake_minutes','check_seconds','shutdown_timeout','minimum_restore_percent'):
         if type(cfg[k]) is not int: raise ValueError(f'{k} must be integer')
+    if type(cfg['cpu_power_mode_enabled']) is not bool: raise ValueError('cpu_power_mode_enabled must be boolean')
     if type(cfg['charge_control_enabled']) is not bool: raise ValueError('charge_control_enabled must be boolean')
     if type(cfg['charge_upper_percent']) is not int or not 1 <= cfg['charge_upper_percent'] <= 100:
         raise ValueError('Invalid charge upper threshold')
@@ -648,7 +649,26 @@ def read_telemetry(days):
         cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
     return {'battery_usage': usage, 'smart': smart, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
+CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
+
+
+def apply_cpu_power_mode(on_ac):
+    target = 'performance' if on_ac else 'schedutil'
+    for policy in sorted(CPU_POLICIES.glob('policy*')):
+        governor = policy / 'scaling_governor'
+        try:
+            available = (policy / 'scaling_available_governors').read_text().split()
+            if target in available and governor.read_text().strip() != target:
+                governor.write_text(target + '\n')
+                log.info('CPU %s governor set to %s', policy.name, target)
+        except OSError as exc:
+            log.warning('CPU governor unchanged for %s: %s', policy.name, exc)
+
+
+
 def cycle(cfg, dry_run=False):
+    if not dry_run and cfg.get('cpu_power_mode_enabled'):
+        apply_cpu_power_mode(ac_online(cfg))
     if not dry_run:
         __import__('charge_control').tick(cfg)
     st = status(cfg)

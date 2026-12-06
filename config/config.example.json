@@ -1,5 +1,6 @@
 {
   "enabled": false,
+  "cpu_power_mode_enabled": false,
   "sleep_threshold": 30,
   "low_threshold": 15,
   "critical_threshold": 8,
