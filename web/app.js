@@ -580,7 +580,7 @@ function renderSleepAnalytics(root){
  const seconds=valid.reduce((s,c)=>s+c.elapsed,0),loss=valid.reduce((s,c)=>s+c.before_p-c.after_p,0);
  const fmt=s=>{const m=Math.round(s/60);return Math.floor(m/60)+' ч '+m%60+' мин'};
  add(panel,'p','Циклов: '+sleepCycles.length+' · Время циклов: '+fmt(sleepCycles.reduce((s,c)=>s+c.elapsed,0))+' · Средняя потеря: '+(seconds?(loss*3600/seconds).toFixed(2)+' п.п./ч':'—'));
- add(panel,'small','Оценка по циклам без сети при пробуждении. Время включает переход в сон и выход из него; наличие сети во время сна неизвестно.');
+ add(panel,'small','Потери рассчитаны по повторному замеру, если он доступен. В эту оценку входят первые секунды после пробуждения. Время сна указано до первого замера.');
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 800 180');svg.setAttribute('role','img');svg.setAttribute('aria-label','Заряд перед сном и после пробуждения');
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
  const start=sleepCycles[0].t,end=sleepCycles.at(-1).wake,px=t=>45+745*(t-start)/Math.max(1,end-start),py=p=>150-1.4*p;
@@ -589,9 +589,9 @@ function renderSleepAnalytics(root){
  panel.append(svg);add(panel,'small','Оранжевый — до сна · Зелёный — после пробуждения');
  const groups=new Map();for(const c of valid){const g=groups.get(c.planned)||{n:0,seconds:0,loss:0};g.n++;g.seconds+=c.elapsed;g.loss+=c.before_p-c.after_p;groups.set(c.planned,g)}
  for(const [minutes,g] of groups)add(panel,'p','Интервал '+minutes+' мин: '+g.n+' циклов · '+(g.loss*3600/g.seconds).toFixed(2)+' п.п./ч');
- const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);const table=document.createElement('table');wrap.append(table);const header=document.createElement('tr');table.append(header);for(const h of ['Заснул','Проснулся','План','Факт','До сна','После сна','Потеря','Энергия','Сеть после сна'])add(header,'th',h);
+ const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);const table=document.createElement('table');wrap.append(table);const header=document.createElement('tr');table.append(header);for(const h of ['Заснул','Проснулся','План','Факт','До сна','Сразу после','Через 8 с','Потеря','Энергия','Сеть после сна'])add(header,'th',h);
  const percent=v=>Number.isFinite(v)?v+'%':'—';
- for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',fmt(c.elapsed),percent(c.before_p),percent(c.after_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
+ for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',fmt(c.elapsed),percent(c.before_p),percent(c.immediate_p??c.after_p),percent(c.settled_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
  if(sleepCycles.length>100)add(panel,'small','Показаны последние 100 циклов; график и статистика учитывают весь выбранный период.');
 }
 function renderExtraAnalytics(root){

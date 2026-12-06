@@ -97,6 +97,7 @@ class AgentTests(unittest.TestCase):
         with closing(sqlite3.connect(':memory:')) as db:
             db.execute('CREATE TABLE samples (t, ac, w)')
             db.execute('CREATE TABLE sleep_cycles (t, wake, before_wh, after_wh, ac)')
+            db.execute('CREATE TABLE sleep_wake_samples (t, wh)')
             db.executemany('INSERT INTO samples VALUES (?, ?, ?)', [
                 (10, 0, 12), (70, 0, 12), (130, 0, 12), (200, 0, 12),
                 (260, 1, 12), (500, 0, 12), (800, 0, 12)])
@@ -106,6 +107,8 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(usage['awake_seconds'], 120)
             self.assertAlmostEqual(usage['asleep_wh'], 0.5)
             self.assertEqual(usage['asleep_seconds'], 70)
+            db.execute('INSERT INTO sleep_wake_samples VALUES (130, 19.25)')
+            self.assertAlmostEqual(ppm.battery_usage(db, 0)['asleep_wh'], 0.75)
             empty = ppm.battery_usage(db, 801)
             self.assertIsNone(empty['awake_wh'])
             self.assertIsNone(empty['asleep_wh'])
