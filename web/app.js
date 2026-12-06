@@ -379,7 +379,7 @@ function renderDisks(){
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[],recoveryHistory=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 function renderGridTimeline(root,range){
@@ -474,6 +474,19 @@ function renderBatteryHealth(root,status){
  add('p','Фактическая ёмкость: '+fmt(b.energy_full_wh,' Вт·ч')+' · Заводская: '+fmt(b.design_wh,' Вт·ч')+' · Циклы: '+fmt(b.cycle_count,''));
  add('small','Оценка по данным контроллера батареи; недоступные показатели не подменяются нулями.');
 }
+function renderRecoveryHistory(root){
+ const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
+ const add=(parent,tag,text)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n};
+ add(panel,'h3','Восстановление контейнеров и VM');
+ if(!recoveryHistory.length){add(panel,'p','Нет записанных попыток запуска за выбранный период.');return}
+ const ok=recoveryHistory.filter(r=>r.success===1);
+ add(panel,'p','Попыток: '+recoveryHistory.length+' · Успешных: '+ok.length+' · Ошибок: '+(recoveryHistory.length-ok.length)+' · Среднее время успешного запуска: '+(ok.length?(ok.reduce((s,r)=>s+r.seconds,0)/ok.length).toFixed(1)+' с':'—'));
+ const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);
+ const table=document.createElement('table');wrap.append(table);const header=add(table,'tr','');
+ for(const h of ['Время','Тип','ID','Длительность','Результат'])add(header,'th',h);
+ for(const r of recoveryHistory){const row=add(table,'tr','');for(const v of [new Date(r.t*1000).toLocaleString('ru-RU'),r.kind==='ct'?'LXC':'VM',r.guest,Number(r.seconds).toFixed(1)+' с',r.success===1?'Запущен':'Ошибка'])add(row,'td',v)}
+ add(panel,'small','Последние 500 попыток. Статус запуска не подтверждает доступность приложения внутри гостя.');
+}
 function renderTelemetry(root,status){
  latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
@@ -513,6 +526,7 @@ function renderTelemetry(root,status){
  }
  renderSleepAnalytics(root);
  renderExtraAnalytics(root);
+ renderRecoveryHistory(root);
  if(!status.ac_online&&last){const summary=document.createElement('p');summary.className='settings-hint';summary.textContent='Средняя мощность разряда: '+(Number.isFinite(last.draw)?last.draw.toFixed(2)+' Вт':'—')+' · До экономного порога: '+fmt(last.low)+' · До критического порога: '+fmt(last.critical);root.append(summary)}
 
 }
