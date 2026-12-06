@@ -379,9 +379,9 @@ function renderDisks(){
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
-let gridIntervals=[],gridTransitions=0;
+let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 function renderGridTimeline(root,range){
  const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
  const h=document.createElement('h3');h.textContent='Доступность электросети';panel.append(h);
@@ -395,6 +395,29 @@ function renderGridTimeline(root,range){
  const fmt=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+' ч '+m%60+' мин'};
  const stats=document.createElement('p');stats.textContent='Есть сеть: '+fmt(on)+' · Нет сети: '+fmt(off)+' · Нет данных: '+fmt(Math.max(0,total-on-off))+' · Доступность по известным данным: '+(on+off?(100*on/(on+off)).toFixed(1)+'%':'—')+' · Зафиксировано отключений: '+gridTransitions;panel.append(stats,svg);
  const legend=document.createElement('p');legend.className='settings-hint';legend.textContent='Зелёный — сеть есть · Красный — сеть отсутствует · Серый — нет данных или переход между измерениями';panel.append(legend);
+}
+function renderSleepAnalytics(root){
+ const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
+ const add=(parent,tag,value)=>{const n=document.createElement(tag);n.textContent=value;parent.append(n);return n};
+ add(panel,'h3','Аналитика энергосбережения');
+ if(!sleepCycles.length){add(panel,'p','Данные появятся после первого завершённого цикла автоматического сна.');return}
+ const valid=sleepCycles.filter(c=>c.ac===0&&c.elapsed>=60&&Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)&&c.before_p>=c.after_p);
+ const seconds=valid.reduce((s,c)=>s+c.elapsed,0),loss=valid.reduce((s,c)=>s+c.before_p-c.after_p,0);
+ const fmt=s=>{const m=Math.round(s/60);return Math.floor(m/60)+' ч '+m%60+' мин'};
+ add(panel,'p','Циклов: '+sleepCycles.length+' · Время циклов: '+fmt(sleepCycles.reduce((s,c)=>s+c.elapsed,0))+' · Средняя потеря: '+(seconds?(loss*3600/seconds).toFixed(2)+' п.п./ч':'—'));
+ add(panel,'small','Оценка по циклам без сети при пробуждении. Время включает переход в сон и выход из него; наличие сети во время сна неизвестно.');
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 800 180');svg.setAttribute('role','img');svg.setAttribute('aria-label','Заряд перед сном и после пробуждения');
+ const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
+ const start=sleepCycles[0].t,end=sleepCycles.at(-1).wake,px=t=>45+745*(t-start)/Math.max(1,end-start),py=p=>150-1.4*p;
+ for(let p=0;p<=100;p+=25){shape('line',{x1:45,x2:790,y1:py(p),y2:py(p),stroke:'var(--border)'});shape('text',{x:0,y:py(p)+4,fill:'var(--muted)','font-size':11}).textContent=p+'%'}
+ for(const c of sleepCycles){if(!Number.isFinite(c.before_p)||!Number.isFinite(c.after_p))continue;shape('line',{x1:px(c.t),x2:px(c.wake),y1:py(c.before_p),y2:py(c.after_p),stroke:'var(--accent)','stroke-width':2});for(const [t,p,color,label] of [[c.t,c.before_p,'#d99b40','До сна'],[c.wake,c.after_p,'#26966b','После сна']]){const dot=shape('circle',{cx:px(t),cy:py(p),r:4,fill:color});shape('title',{},dot).textContent=label+': '+p+'% · '+new Date(t*1000).toLocaleString('ru-RU')}}
+ panel.append(svg);add(panel,'small','Оранжевый — до сна · Зелёный — после пробуждения');
+ const groups=new Map();for(const c of valid){const g=groups.get(c.planned)||{n:0,seconds:0,loss:0};g.n++;g.seconds+=c.elapsed;g.loss+=c.before_p-c.after_p;groups.set(c.planned,g)}
+ for(const [minutes,g] of groups)add(panel,'p','Интервал '+minutes+' мин: '+g.n+' циклов · '+(g.loss*3600/g.seconds).toFixed(2)+' п.п./ч');
+ const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);const table=document.createElement('table');wrap.append(table);const header=document.createElement('tr');table.append(header);for(const h of ['Заснул','Проснулся','План','Факт','До сна','После сна','Потеря','Энергия','Сеть после сна'])add(header,'th',h);
+ const percent=v=>Number.isFinite(v)?v+'%':'—';
+ for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',fmt(c.elapsed),percent(c.before_p),percent(c.after_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
+ if(sleepCycles.length>100)add(panel,'small','Показаны последние 100 циклов; график и статистика учитывают весь выбранный период.');
 }
 function renderTelemetry(root,status){
  latestStatus=status;
@@ -430,6 +453,7 @@ function renderTelemetry(root,status){
   for(const [x,t,anchor] of [[45,start,'start'],[590,end,'end']])add('text',{x,y:168,'text-anchor':anchor,fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   panel.append(svg);
  }
+ renderSleepAnalytics(root);
  if(!status.ac_online&&last){const summary=document.createElement('p');summary.className='settings-hint';summary.textContent='Средняя мощность разряда: '+(Number.isFinite(last.draw)?last.draw.toFixed(2)+' Вт':'—')+' · До экономного порога: '+fmt(last.low)+' · До критического порога: '+fmt(last.critical);root.append(summary)}
 
 }
