@@ -146,7 +146,7 @@ function renderRouterSettings(config){
 let selectedHdds=[];
 function renderSettings(cfg){
   selectedHdds=(cfg.hdd_disks||[]).map(x=>({...x}));
-  const root=el('settings');root.replaceChildren();
+  const root=el('settings');root.replaceChildren();el('storage-settings').replaceChildren();renderDisks();
   const definitions=new Map(fields.map(field=>[field[0],field]));
   function addFields(container,keys){
     for(const key of keys){
@@ -212,7 +212,7 @@ function renderSettings(cfg){
       btn.onclick=async()=>{btn.disabled=true;try{await request('hdd/start',{});el('message').textContent='HDD запущен и смонтирован';await refresh()}catch(e){el('message').textContent='Ошибка запуска HDD: '+e.message}finally{btn.disabled=false}};
       details.append(btn);
     }
-    root.append(details);
+    (group.title==='Жёсткий диск'?el('storage-settings'):root).append(details);
   }
 }
 const el=id=>document.getElementById(id);
@@ -240,6 +240,7 @@ function renderInfo(status){
   card(info.status==='Discharging'?'Осталось работать':info.status==='Charging'?'До '+(info.target_percent??100)+'%':'Прогноз времени',duration(time),time===null?'Недостаточно данных':'При текущей скорости, приблизительно');
   card('Мощность аккумулятора',info.power_w!=null?Number(info.power_w).toLocaleString('ru-RU',{maximumFractionDigits:2})+' Вт':'Нет данных',info.status==='Discharging'?'Расход от батареи':info.status==='Charging'?'Мощность зарядки':'Не измеряет расход из розетки');
   card('Работающие гости',(status.running_containers||[]).length+' LXC / '+(status.running_vms||[]).length+' VM','Восстановление: '+(status.saved_state?'ожидается':'не требуется'));
+  renderTelemetry(root,status);
   root.append(cards);
   const track=document.createElement('div');track.className='battery-track';
   const fill=document.createElement('div');fill.className='battery-fill';fill.style.width=Math.max(0,Math.min(100,Number(status.battery_percent)||0))+'%';
@@ -325,7 +326,7 @@ el('history-date').max=localHistoryDate();
 el('history-date').value=localHistoryDate();
 el('history-date').addEventListener('change',loadHistory);
 el('history-today').onclick=()=>{el('history-date').value=localHistoryDate();loadHistory()};
-const tabs=['overview','history','settings','network','notifications','security'];
+const tabs=['overview','history','settings','network','notifications','security','storage'];
 function selectTab(name,focus=false){
   if(!tabs.includes(name))return;
   for(const tab of tabs){
@@ -376,4 +377,46 @@ setInterval(async()=>{
 el('history-filter')?.addEventListener('input',filterHistory);
 function filterHistory(){const q=(el('history-filter')?.value||'').trim().toLocaleLowerCase();for(const item of el('history').querySelectorAll('.history-item'))item.hidden=!item.textContent.toLocaleLowerCase().includes(q)}
 el('password').addEventListener('keydown',e=>{if(e.key==='Enter'&&!el('login').hidden)el('login').click()});
+function renderDisks(){
+ const root=el('storage-status');root.replaceChildren();
+ if(hddDiscoveryError){root.textContent=hddDiscoveryError;return}
+ if(!discoveredHdds.length){root.textContent='Подходящие HDD не обнаружены';return}
+ for(const disk of discoveredHdds){
+  const card=document.createElement('div');card.className='disk-card';
+  const name=document.createElement('strong');name.textContent=disk.model||disk.device;
+  const detail=document.createElement('p');detail.textContent=[disk.device,disk.mountpoint,disk.size?Math.round(disk.size/1e9)+' GB':''].filter(Boolean).join(' · ');
+  const state=document.createElement('span');state.className=disk.status==='mounted'?'state-good':'state-warn';state.textContent=({mounted:'● Смонтирован',unmounted:'● Размонтирован',prepared:'● Подготовлен ко сну',unavailable:'● Недоступен',mount_mismatch:'● Точка монтирования не подтверждена'})[disk.status]||'Состояние не подтверждено';
+  card.append(name,detail,state);root.append(card);
+ }
+}
+const telemetry=[];
+function renderTelemetry(root,status){
+ const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
+ const power=status.battery_info?.power_w==null?NaN:Number(status.battery_info.power_w);
+ const now=Date.now();
+ if(Number.isFinite(percent)&&percent>=0&&percent<=100&&(!telemetry.length||now-telemetry.at(-1).t>=10000))telemetry.push({t:now,p:percent,w:power});
+ while(telemetry.length>240)telemetry.shift();
+ const hero=document.createElement('div');hero.className='battery-hero';
+ const gauge=document.createElement('div');gauge.className='battery-gauge';gauge.style.setProperty('--level',(Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0)+'%');gauge.style.setProperty('--gauge-color',percent<=20?'#ef7777':percent<=35?'#d99b40':'var(--green)');
+ const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
+ const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
+ for(const [key,title,unit,max] of [['p','Динамика заряда','%',100],['w','Мощность аккумулятора',' Вт',Math.max(1,...telemetry.map(x=>Number.isFinite(x.w)?Math.abs(x.w):0))]]){
+  const panel=document.createElement('div');panel.className='chart-panel';const h=document.createElement('h3');h.textContent=title;const caption=document.createElement('small');caption.textContent='Измерения текущей сессии · до 240 точек';panel.append(h,caption);
+  const data=telemetry.filter(x=>Number.isFinite(x[key]));
+  if(data.length<2){const p=document.createElement('p');p.textContent='Ожидание измерений…';panel.append(p);root.append(panel);continue}
+  const ns='http://www.w3.org/2000/svg';const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 170');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
+  const min=key==='w'?Math.min(0,...data.map(x=>x.w)):0;
+  const span=Math.max(1,max-min);
+  for(let i=0;i<=4;i++){const y=10+i*35;const line=document.createElementNS(ns,'line');line.setAttribute('x1','45');line.setAttribute('x2','590');line.setAttribute('y1',y);line.setAttribute('y2',y);line.setAttribute('stroke','var(--border)');svg.append(line);const label=document.createElementNS(ns,'text');label.setAttribute('x','0');label.setAttribute('y',y+4);label.setAttribute('fill','var(--muted)');label.setAttribute('font-size','10');label.textContent=Math.round(max-i*span/4)+unit;svg.append(label)}
+  const line=document.createElementNS(ns,'polyline');line.setAttribute('points',data.map(x=>(45+545*(x.t-data[0].t)/Math.max(1,data.at(-1).t-data[0].t))+','+(150-140*(x[key]-min)/span)).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','var(--accent)');line.setAttribute('stroke-width','2.5');svg.append(line);
+  for(const [x,point,anchor] of [[45,data[0],'start'],[590,data.at(-1),'end']]){const label=document.createElementNS(ns,'text');label.setAttribute('x',x);label.setAttribute('y','166');label.setAttribute('text-anchor',anchor);label.setAttribute('fill','var(--muted)');label.setAttribute('font-size','10');label.textContent=new Date(point.t).toLocaleTimeString('ru-RU');svg.append(label)}
+  panel.append(svg);root.append(panel);
+ }
+}
+el('storage-save').onclick=()=>busy('storage-save',async()=>{
+ const enabled=el('cfg-hdd_spindown_enabled')?.checked;
+ if(enabled===undefined)return;
+ if(enabled&&!selectedHdds.length){el('message').textContent='Выберите хотя бы один HDD';return}
+ try{const cfg=await request('config');const payload={};for(const [key] of fields)payload[key]=cfg[key];payload.hdd_spindown_enabled=enabled;payload.hdd_disks=selectedHdds;await request('config',payload);el('message').textContent='Настройки HDD сохранены';await refresh()}catch(e){el('message').textContent=e.message}
+});
 checkSession();
