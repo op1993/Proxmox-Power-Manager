@@ -442,6 +442,7 @@ def critical(cfg, observed_percent, dry_run=False):
         log.warning('Critical reading not confirmed: %s%% -> %s%% (threshold %s%%)',
                     observed_percent, confirmed, threshold)
         return
+    __import__('power_events').emit('BATTERY_CRITICAL', battery_percent=confirmed, reason=f'Порог {threshold}%')
     log.warning('Critical battery confirmed: %s%% -> %s%% (threshold %s%%)',
                 observed_percent, confirmed, threshold)
     if not stop_guests(cfg):
@@ -454,6 +455,7 @@ def critical(cfg, observed_percent, dry_run=False):
         if latest > threshold:
             log.warning('Poweroff cancelled: battery now %s%% (threshold %s%%)', latest, threshold)
             return
+        __import__('power_events').emit('HOST_POWEROFF', battery_percent=latest, reason='Критический заряд')
         log.critical('Powering off at %s%% (threshold %s%%); restart on AC is not guaranteed',
                      latest, threshold)
         run('systemctl','poweroff','--no-block',timeout=15)
@@ -621,14 +623,17 @@ def record_telemetry(st, cfg):
         for table in ('samples','estimates','sleep_cycles','sleep_wake_samples','health','recovery','hardware','cpu_cores','cpu_frequency','cpu_modes','battery_temperature','smart_history'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
-def battery_usage(db, since):
+def battery_usage(db, since, until=None, compare_modes=False):
     """Integrate observed battery power and measured losses during offline sleep."""
     from math import isfinite
-    rows = db.execute('SELECT t, ac, w FROM samples WHERE t >= ? ORDER BY t', (since,)).fetchall()
+    until = int(time.time()) if until is None else until
+    rows = db.execute('SELECT t, ac, w FROM samples WHERE t BETWEEN ? AND ? ORDER BY t', (since, until)).fetchall()
+    modes = dict(db.execute('SELECT t, governor FROM cpu_modes WHERE t BETWEEN ? AND ?', (since, until))) if compare_modes else {}
+    profile_usage = {}
     sleep = db.execute(
         'SELECT c.t,c.wake,c.before_wh,COALESCE(p.wh,c.after_wh),c.ac '
         'FROM sleep_cycles c LEFT JOIN sleep_wake_samples p ON p.t=c.t '
-        'WHERE c.wake >= ? ORDER BY c.t', (since,)).fetchall()
+        'WHERE c.wake BETWEEN ? AND ? ORDER BY c.t', (since, until)).fetchall()
     awake_wh = asleep_wh = 0.0
     awake_seconds = asleep_seconds = 0
     sleep_index = 0
@@ -640,15 +645,57 @@ def battery_usage(db, since):
         seconds = end - start
         if ac == next_ac == 0 and 0 < seconds <= 180 and all(
                 value is not None and isfinite(value) and value >= 0 for value in (watts, next_watts)):
-            awake_wh += (watts + next_watts) * seconds / 7200
+            energy = (watts + next_watts) * seconds / 7200
+            awake_wh += energy
             awake_seconds += seconds
+            mode = modes.get(start)
+            if mode in ('powersave', 'schedutil') and mode == modes.get(end):
+                total = profile_usage.setdefault(mode, {'wh': 0.0, 'seconds': 0})
+                total['wh'] += energy
+                total['seconds'] += seconds
     for start, wake, before, after, ac in sleep:
         if start >= since and wake > start and ac == 0 and before is not None and after is not None and 0 <= after <= before:
             asleep_wh += before - after
             asleep_seconds += wake - start
     return {'awake_wh': awake_wh if awake_seconds else None,
             'asleep_wh': asleep_wh if asleep_seconds else None,
-            'awake_seconds': awake_seconds, 'asleep_seconds': asleep_seconds}
+            'awake_seconds': awake_seconds, 'asleep_seconds': asleep_seconds, 'profiles': profile_usage}
+
+
+
+def latest_outage(db, now):
+    last_battery = db.execute(
+        'SELECT t,p FROM samples WHERE ac=0 ORDER BY t DESC LIMIT 1').fetchone()
+    if last_battery is None:
+        return None
+    last_time, end_percent = last_battery
+    previous_ac = db.execute('SELECT MAX(t) FROM samples WHERE ac=1 AND t<?', (last_time,)).fetchone()[0]
+    start, start_percent = db.execute(
+        'SELECT t,p FROM samples WHERE ac=0 AND t>? AND t<=? ORDER BY t LIMIT 1',
+        (previous_ac or 0,last_time)).fetchone()
+    restored = db.execute(
+        'SELECT MIN(t) FROM samples WHERE ac=1 AND t>?', (last_time,)).fetchone()[0]
+    end = restored if restored is not None else last_time
+    usage = battery_usage(db,start,end)
+    events = [{'timestamp_ms': start*1000, 'type': 'AC_LOST', 'battery_percent': start_percent}]
+    if restored is not None:
+        events.append({'timestamp_ms': restored*1000, 'type': 'AC_RESTORED'})
+    recoveries = db.execute(
+        'SELECT t,kind,guest,success FROM recovery WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 100',
+        (restored, min(now,restored+900))).fetchall() if restored is not None else []
+    for t, kind, guest, success in recoveries:
+        events.append({'timestamp_ms': t*1000,'type': 'GUEST_START',
+                       'reason': f'{kind.upper()} {guest}', 'success': success})
+    sleep = db.execute(
+        'SELECT t,wake,before_p,after_p FROM sleep_cycles WHERE t>=? AND wake<=? AND elapsed>=60 ORDER BY t',
+        (start,end)).fetchall()
+    for t,wake,before,after in sleep:
+        events.extend(({'timestamp_ms': t*1000,'type': 'SLEEP_STARTED','battery_percent': before},
+                       {'timestamp_ms': wake*1000,'type': 'SERVER_WOKE','battery_percent': after}))
+    return {'start_ms': start*1000, 'end_ms': end*1000, 'ongoing': restored is None,
+            'start_percent': start_percent,'end_percent': end_percent,
+            'start_observed': previous_ac is not None,
+            'last_battery_ms': last_time*1000, 'usage': usage,'events': events}
 
 
 
@@ -684,7 +731,9 @@ def read_telemetry(days):
     with closing(telemetry_db()) as db:
         rows = db.execute('SELECT MAX(s.t), AVG(s.p), AVG(s.w), MIN(s.ac), CASE WHEN MAX(s.ac)=0 THEN AVG(e.remaining) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.sleep) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.low) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.critical) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.draw) END, AVG(f.mhz), GROUP_CONCAT(DISTINCT m.governor) FROM samples s LEFT JOIN estimates e ON e.t=s.t LEFT JOIN cpu_frequency f ON f.t=s.t LEFT JOIN cpu_modes m ON m.t=s.t WHERE s.t >= ? GROUP BY s.t / ? ORDER BY MAX(s.t)', (int(time.time())-days*86400,bucket)).fetchall()
         power_rows = db.execute('SELECT t, ac FROM samples WHERE t >= ? ORDER BY t', (int(time.time())-days*86400,)).fetchall()
-        usage = battery_usage(db, int(time.time())-days*86400)
+        now = int(time.time())
+        usage = battery_usage(db, now-days*86400, now, compare_modes=True)
+        outage = latest_outage(db, now)
     intervals = []
     for (t, ac), (next_t, next_ac) in zip(power_rows, power_rows[1:]):
         # Do not infer grid state across sleep, missing samples or transitions.
@@ -734,7 +783,23 @@ def read_telemetry(days):
                 (start, current['t'])).fetchone()
             if observed and on_ac == 0:
                 current['between_wh'] = after - before
-    return {'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw','cpu_mhz','cpu_mode'),(row[0]*1000,*row[1:]))) for row in rows]}
+        if outage is not None:
+            between = [c['between_wh'] for previous,c in zip(cycles,cycles[1:])
+                       if 'between_wh' in c and previous['wake']*1000>=outage['start_ms']
+                       and c['t']*1000<=outage['end_ms']]
+            outage['between_wh'] = sum(between) if between else None
+    if outage is not None:
+        from event_history import power_period
+        event_end = outage['end_ms'] if outage['ongoing'] else min(now*1000,outage['end_ms']+900000)
+        try:
+            recorded = power_period(outage['start_ms'],event_end)
+        except (OSError, subprocess.SubprocessError):
+            recorded = []
+        observed_types = {event['type'] for event in recorded}
+        outage['events'] = sorted(
+            recorded + [event for event in outage['events'] if event['type'] not in observed_types],
+            key=lambda event: event['timestamp_ms'])
+    return {'outage': outage, 'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw','cpu_mhz','cpu_mode'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
 

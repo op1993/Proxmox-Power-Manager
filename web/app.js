@@ -560,8 +560,8 @@ function renderSmart() {
  }
  enableChartControls(root);
 }
-let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+let telemetry=[];let latestOutage=null;let latestStatus=null;let telemetryError='';let telemetryRequest=0;
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;latestOutage=result.outage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;latestOutage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 let healthHistory=[],coreHistory=[],recoveryHistory=[];
@@ -730,6 +730,48 @@ function destroyCanvasCharts(root) {
  canvasCharts.delete(root);
 }
 
+function enableCanvasSelection(mount, plot, grid) {
+ const overlay = document.createElement('div');
+ overlay.className = 'canvas-selection';
+ overlay.hidden = true;
+ overlay.style.top = grid.top + 'px';
+ overlay.style.bottom = grid.bottom + 'px';
+ mount.append(overlay);
+ let anchor = null;
+ const pointer = event => {
+  const box = mount.getBoundingClientRect();
+  return [event.clientX-box.left,event.clientY-box.top];
+ };
+ mount.addEventListener('pointerdown', event => {
+  const point = pointer(event);
+  if (event.button !== 0 || event.pointerType === 'touch' || !plot.containPixel({gridIndex:0},point)) return;
+  anchor = {id:event.pointerId,x:point[0]};
+  mount.setPointerCapture(event.pointerId);
+ });
+ mount.addEventListener('pointermove', event => {
+  if (!anchor || event.pointerId !== anchor.id) return;
+  const [x] = pointer(event);
+  if (Math.abs(x-anchor.x)<5) return;
+  overlay.style.left = Math.min(x,anchor.x)+'px';
+  overlay.style.width = Math.abs(x-anchor.x)+'px';
+  overlay.hidden = false;
+ });
+ function clear() {anchor=null;overlay.hidden=true}
+ mount.addEventListener('pointerup', event => {
+  if (!anchor || event.pointerId !== anchor.id) return;
+  const [x] = pointer(event);
+  const first = anchor.x;
+  clear();
+  if (Math.abs(x-first)<5) return;
+  const startValue = plot.convertFromPixel({xAxisIndex:0},Math.min(x,first));
+  const endValue = plot.convertFromPixel({xAxisIndex:0},Math.max(x,first));
+  if (Number.isFinite(startValue) && Number.isFinite(endValue) && endValue>startValue)
+   plot.dispatchAction({type:'dataZoom',startValue,endValue});
+ });
+ mount.addEventListener('pointercancel',clear);
+ mount.addEventListener('lostpointercapture',clear);
+}
+
 function renderCanvasChart(panel, label, rows, series, options = {}) {
  const library = window.echarts;
  if (!library || !rows.length) return false;
@@ -793,13 +835,12 @@ function renderCanvasChart(panel, label, rows, series, options = {}) {
  const config = {
   animation:false,
   grid:{left:options.stateLabels?85:56,right:options.secondary?56:22,top:series.length>1?50:38,bottom:58},
-  toolbox:{right:12,top:0,feature:{dataZoom:{yAxisIndex:'none',title:{zoom:'Выделить период',back:'Предыдущий масштаб'}}}},
   legend:{show:series.length>1,type:'scroll',right:85,textStyle:{color:color('--text')}},
   tooltip:{trigger:'axis',renderMode:'richText',confine:true,axisPointer:{type:'cross'},formatter},
   xAxis:{type:'time',min,max,axisLabel:{color:muted,hideOverlap:true},axisLine:{lineStyle:{color:border}}},
   yAxis:[primary,...(options.secondary?[{...axis(' МГц'),splitLine:{show:false}}]:[])],
   dataZoom:[
-   {type:'inside',xAxisIndex:0,start,end,filterMode:'none',zoomOnMouseWheel:'shift',moveOnMouseWheel:false,moveOnMouseMove:true},
+   {type:'inside',xAxisIndex:0,start,end,filterMode:'none',zoomOnMouseWheel:'shift',moveOnMouseWheel:false,moveOnMouseMove:false},
    {type:'slider',xAxisIndex:0,start,end,filterMode:'none',bottom:8,height:22,textStyle:{color:muted},borderColor:border}
   ],
   series:series.map(item=>({
@@ -814,6 +855,7 @@ function renderCanvasChart(panel, label, rows, series, options = {}) {
   plot = library.init(mount,null,{renderer:'canvas'});
   if (linked) plot.group = overviewChartGroup;
   plot.setOption(config);
+  enableCanvasSelection(mount,plot,config.grid);
   reset.onclick = () => plot.dispatchAction({type:'dataZoom',start:0,end:100});
   plot.on('datazoom', () => {
    const zoom = plot.getOption().dataZoom[0];
@@ -1081,6 +1123,87 @@ function addChartInspection(panel, svg, points, label, x, y, value, top, bottom)
  clear();
 }
 
+async function focusOutageChart(timestamp) {
+ const range = el('telemetry-range');
+ const end = Date.now();
+ const age = (end-timestamp+900000)/86400000;
+ if (age > Number(range.value)) {
+  range.value = String(age <= 7 ? 7 : 30);
+  await loadTelemetry();
+ }
+ const domain = overviewChartDomain;
+ if (!domain) return;
+ const percent = time => Math.max(0,Math.min(100,100*(time-domain.min)/(domain.max-domain.min)));
+ const start = percent(timestamp-900000), stop = percent(timestamp+900000);
+ const chart = (canvasCharts.get(el('status')) || [])[0]?.plot;
+ if (!chart || stop <= start) return;
+ chart.dispatchAction({type:'dataZoom',start,end:stop});
+ el('status').querySelector('.telemetry-grid-primary')?.scrollIntoView({block:'start'});
+}
+
+function renderOutageReport(root) {
+ const panel = document.createElement('section');
+ panel.className = 'chart-panel';
+ root.append(panel);
+ const add = (tag,text,parent=panel) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+ };
+ add('h3','Последнее отключение питания');
+ const outage = latestOutage;
+ if (!outage) {
+  add('p',telemetryError?'Данные об отключениях недоступны':'Отключений в истории пока нет');
+  return;
+ }
+ const time = value => new Date(value).toLocaleString('ru-RU');
+ const duration = seconds => {
+  const minutes = Math.round(seconds/60);
+  return Math.floor(minutes/60)+' ч '+minutes%60+' мин';
+ };
+ const percent = value => Number.isFinite(value) ? value+'%' : '—';
+ const wh = value => Number.isFinite(value) ? value.toFixed(2)+' Вт·ч' : 'нет данных';
+ add('p',time(outage.start_ms)+' — '+(outage.ongoing?'последнее наблюдение '+time(outage.end_ms):time(outage.end_ms))
+  +' · Оценка длительности '+duration((outage.end_ms-outage.start_ms)/1000));
+ add('p','Заряд на батарее: '+percent(outage.start_percent)+' → '+percent(outage.end_percent));
+ if(!outage.start_observed) add('small','Начало отключения может быть раньше первого замера.');
+ const coverage=outage.usage;
+ add('p','Работа от батареи: '+wh(coverage.awake_wh)+' · Сон: '+wh(coverage.asleep_wh)
+  +' · Между снами: '+wh(outage.between_wh));
+ add('small','Покрыто замерами: '+duration(coverage.awake_seconds)+' работы и '+duration(coverage.asleep_seconds)
+  +' сна. Расход между снами может пересекаться с расходом при работе.');
+ const labels = {AC_LOST:'Питание пропало',AC_RESTORED:'Питание вернулось',SLEEP_STARTED:'Попытка сна',
+  SLEEP_FAILED:'Сон не состоялся',SERVER_WOKE:'Пробуждение',BATTERY_CRITICAL:'Критический заряд',
+  HOST_POWEROFF:'Выключение хоста',GUESTS_RESTORED:'Гости восстановлены',GUEST_START:'Запуск гостя'};
+ const list = add('ul','');list.className='outage-events';
+ for (const event of outage.events) {
+  const row = add('li','',list);
+  const detail = [time(event.timestamp_ms),labels[event.type],event.reason,
+   Number.isFinite(event.battery_percent)?percent(event.battery_percent):'',
+   event.type==='GUEST_START'?(event.success?'успешно':'ошибка'):''].filter(Boolean).join(' · ');
+  add('span',detail,row);
+  const button = add('button','На графике',row);button.type='button';
+  button.setAttribute('aria-label','На графике: '+detail);
+  button.onclick = () => focusOutageChart(event.timestamp_ms);
+ }
+}
+
+function renderCpuComparison(root) {
+ const panel = document.createElement('section');panel.className='chart-panel';
+ const heading = document.createElement('h3');heading.textContent='Режимы CPU на батарее';
+ panel.append(heading);
+ for (const mode of ['powersave','schedutil']) {
+  const profile = batteryUsage?.profiles?.[mode];
+  const row = document.createElement('p');
+  row.textContent = mode+' · '+(profile?.seconds ? (profile.wh*3600/profile.seconds).toFixed(2)
+   +' Вт в среднем · '+(profile.seconds/60).toFixed(1)+' мин замеров':'нет замеров в выбранном периоде');
+  panel.append(row);
+ }
+ const note=document.createElement('small');note.textContent='Сравнивайте периоды с похожей нагрузкой.';
+ panel.append(note);root.append(panel);
+}
+
 function renderTelemetry(root,status){
  latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
@@ -1091,6 +1214,7 @@ function renderTelemetry(root,status){
  const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
  renderBatteryHealth(root,status);
+ renderOutageReport(root);
  renderGridTimeline(root,Number(el('telemetry-range').value));
  const grid=document.createElement('div');grid.className='telemetry-grid telemetry-grid-primary';root.append(grid);
  const last=telemetry.at(-1);
@@ -1153,6 +1277,7 @@ function renderTelemetry(root,status){
   + ' · Расход при работе от батареи: ' + formatWh(batteryUsage?.awake_wh)
   + ' · Потери во сне: ' + formatWh(batteryUsage?.asleep_wh);
  root.append(usage);
+ renderCpuComparison(root);
  renderSleepAnalytics(root);
  renderExtraAnalytics(root);
  renderRecoveryHistory(root);

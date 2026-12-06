@@ -12,6 +12,27 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_latest_outage_and_profile_power_use_battery_samples(self):
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(ppm, 'TELEMETRY', Path(directory) / 'telemetry.sqlite3'):
+            with closing(ppm.telemetry_db()) as db, db:
+                db.executemany('INSERT INTO samples VALUES (?,?,?,?)', [
+                    (100, 80, 20, 1), (160, 79, 8, 0), (220, 78, 8, 0),
+                    (280, 77, 12, 0), (340, 76, 12, 0), (400, 76, 20, 1)])
+                db.executemany('INSERT INTO cpu_modes VALUES (?,?)', [
+                    (160,'powersave'),(220,'powersave'),(280,'schedutil'),(340,'schedutil')])
+                summary = ppm.latest_outage(db, 500)
+                self.assertEqual((summary['start_ms'], summary['end_ms']), (160000, 400000))
+                self.assertEqual((summary['start_percent'], summary['end_percent']), (79, 76))
+                self.assertFalse(summary['ongoing'])
+                profiles = ppm.battery_usage(db, 100, 500, compare_modes=True)['profiles']
+                self.assertEqual(profiles['powersave']['seconds'], 60)
+                self.assertAlmostEqual(profiles['powersave']['wh'], 8/60)
+                self.assertAlmostEqual(profiles['schedutil']['wh'], 12/60)
+
+
     def test_telemetry_aligns_cpu_and_measures_energy_between_sleep_cycles(self):
         from contextlib import closing
 

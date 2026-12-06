@@ -63,3 +63,28 @@ def for_date(date_text):
 
 def today():
     return for_date(datetime.date.today().isoformat())
+
+
+def power_period(start_ms, end_ms):
+    """Read structured outage events for a bounded time range."""
+    kinds = {'AC_LOST','AC_RESTORED','SLEEP_STARTED','SLEEP_FAILED','SERVER_WOKE',
+             'GUESTS_RESTORED','BATTERY_CRITICAL','HOST_POWEROFF'}
+    result = subprocess.run(
+        ['journalctl','--namespace=*','-u','proxmox-power-manager.service',
+         '--since',f'@{start_ms // 1000}','--until',f'@{end_ms // 1000 + 1}',
+         '--grep','PPM_EVENT ','--output=json','--no-pager','-n','250'],
+        capture_output=True,text=True,timeout=4,check=True)
+    events = []
+    for line in result.stdout.splitlines():
+        try:
+            item = json.loads(line)
+            timestamp = int(item['__REALTIME_TIMESTAMP']) // 1000
+            _, separator, payload = item['MESSAGE'].partition(PREFIX)
+            if not separator or not start_ms <= timestamp <= end_ms:
+                continue
+            event = json.loads(payload)
+            if event.get('type') in kinds:
+                events.append({**event,'timestamp_ms':timestamp})
+        except (ValueError,TypeError,KeyError,AttributeError):
+            continue
+    return events
