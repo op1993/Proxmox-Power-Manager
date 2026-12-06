@@ -15,17 +15,17 @@ class AgentTests(unittest.TestCase):
     def test_cpu_power_mode_changes_supported_policies(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name, governors in [('policy0', 'performance schedutil'), ('policy1', 'performance')]:
+            for name, governors in [('policy0', 'performance schedutil powersave'), ('policy1', 'performance')]:
                 policy = root / name
                 policy.mkdir()
                 (policy / 'scaling_available_governors').write_text(governors)
                 (policy / 'scaling_governor').write_text('performance\n')
             with patch.object(ppm, 'CPU_POLICIES', root):
                 ppm.apply_cpu_power_mode(False)
-                self.assertEqual((root / 'policy0/scaling_governor').read_text().strip(), 'schedutil')
+                self.assertEqual((root / 'policy0/scaling_governor').read_text().strip(), 'powersave')
                 self.assertEqual((root / 'policy1/scaling_governor').read_text().strip(), 'performance')
                 ppm.apply_cpu_power_mode(True)
-                self.assertEqual((root / 'policy0/scaling_governor').read_text().strip(), 'performance')
+                self.assertEqual((root / 'policy0/scaling_governor').read_text().strip(), 'schedutil')
 
 
     def test_critical_battery_rechecks_before_poweroff(self):

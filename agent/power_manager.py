@@ -653,7 +653,7 @@ CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
 
 
 def apply_cpu_power_mode(on_ac):
-    target = 'performance' if on_ac else 'schedutil'
+    target = 'schedutil' if on_ac else 'powersave'
     for policy in sorted(CPU_POLICIES.glob('policy*')):
         governor = policy / 'scaling_governor'
         try:
