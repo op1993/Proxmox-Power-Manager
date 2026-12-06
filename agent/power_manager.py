@@ -76,7 +76,15 @@ def validate(cfg):
     if cfg['hdd_spindown_enabled'] and not cfg['hdd_disks']:
         raise ValueError('Select at least one HDD')
     if cfg['critical_action'] not in ('poweroff','warn'): raise ValueError('Invalid critical_action')
+    priorities = cfg.get('guest_priorities', {})
+    if not isinstance(priorities, dict) or any(not isinstance(k,str) or not k.startswith(('ct:','vm:')) or not k.split(':',1)[1].isdigit() or type(v) is not int or not 0<=v<=100 for k,v in priorities.items()):
+        raise ValueError('Invalid guest priorities')
     return cfg
+
+
+def guest_order(cfg, kind, guests, stopping=False):
+    priorities = cfg.get('guest_priorities', {})
+    return sorted(guests, key=lambda g: priorities.get(f'{kind}:{g}',50), reverse=stopping)
 
 
 def load_config():
@@ -126,7 +134,7 @@ def stop_guests(cfg, force=False):
                      created_at=int(time.time()))
         atomic_json(STATE, saved)  # write-ahead recovery record
     timeout = cfg['shutdown_timeout']
-    for ct in saved['containers']:
+    for ct in guest_order(cfg,'ct',saved['containers'],stopping=True):
         if ct_running(ct):
             log.info('Gracefully shutting down LXC %s', ct)
             try: run('pct','shutdown',str(ct),'--timeout',str(timeout),timeout=timeout+30)
@@ -140,7 +148,7 @@ def stop_guests(cfg, force=False):
             try: run('pct','stop',str(ct),'--timeout','30',timeout=45)
             except (OSError,subprocess.SubprocessError) as e: log.error('LXC %s force stop failed: %s',ct,e)
             if ct_running(ct): return False
-    for vm in saved['vms']:
+    for vm in guest_order(cfg,'vm',saved['vms'],stopping=True):
         if vm_running(vm):
             log.info('Gracefully shutting down VM %s',vm)
             try:
@@ -315,20 +323,24 @@ def restore_guests(cfg):
             __import__('power_events').emit('HDD_ERROR', reason='Восстановление HDD не удалось: ' + str(exc))
             return
     failed=[]
-    for ct in saved['containers']:
+    for ct in guest_order(cfg,'ct',saved['containers']):
         if not ct_running(ct):
             started=time.monotonic()
             try: run('pct','start',str(ct))
             except (OSError,subprocess.SubprocessError) as e:
                 log.error('LXC %s restore failed: %s',ct,e); failed.append(f'ct:{ct}')
-            finally: record_restore('ct',ct,started,ct_running(ct))
-    for vm in saved['vms']:
+            finally:
+                try: record_restore('ct',ct,started,ct_running(ct))
+                except Exception: log.warning('Cannot record CT recovery',exc_info=True)
+    for vm in guest_order(cfg,'vm',saved['vms']):
         if not vm_running(vm):
             started=time.monotonic()
             try: run('qm','start',str(vm))
             except (OSError,subprocess.SubprocessError) as e:
                 log.error('VM %s restore failed: %s',vm,e); failed.append(f'vm:{vm}')
-            finally: record_restore('vm',vm,started,vm_running(vm))
+            finally:
+                try: record_restore('vm',vm,started,vm_running(vm))
+                except Exception: log.warning('Cannot record VM recovery',exc_info=True)
     if not failed and all(ct_running(c) for c in saved['containers']) and all(vm_running(v) for v in saved['vms']):
         STATE.unlink(missing_ok=True)
         log.info('All recorded guests restored; state cleared')
