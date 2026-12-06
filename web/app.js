@@ -575,6 +575,8 @@ function renderExtraAnalytics(root){
  shape('path',{d,fill:'none',stroke:'var(--accent)','stroke-width':2});
  for(const p of points){const dot=shape('circle',{cx:px(p.t),cy:py(p[key]),r:points.length>300?1.5:3,fill:'var(--accent)'});shape('title',{},dot).textContent=new Date(p.t).toLocaleString('ru-RU')+' · '+p[key].toFixed(1)+unit}
  card.append(svg);
+ addChartInspection(card, svg, points, label, point => px(point.t), point => py(point[key]),
+  point => point[key].toLocaleString('ru-RU', {maximumFractionDigits: 2}) + unit, 10, 150);
  }
  const corePanel=document.createElement('div');corePanel.className='chart-panel';root.append(corePanel);
  const heading=document.createElement('h3');heading.textContent='Загрузка логических процессоров';corePanel.append(heading);
@@ -620,6 +622,73 @@ function renderRecoveryHistory(root){
  for(const r of recoveryHistory){const row=add(table,'tr','');for(const v of [new Date(r.t*1000).toLocaleString('ru-RU'),r.kind==='ct'?'LXC':'VM',r.guest,Number(r.seconds).toFixed(1)+' с',r.success===1?'Запущен':'Ошибка'])add(row,'td',v)}
  add(panel,'small','Последние 500 попыток. Статус запуска не подтверждает доступность приложения внутри гостя.');
 }
+function addChartInspection(panel, svg, points, label, x, y, value, top, bottom) {
+ const ns = svg.namespaceURI;
+ const cursor = document.createElementNS(ns, 'line');
+ cursor.setAttribute('y1', top);
+ cursor.setAttribute('y2', bottom);
+ cursor.setAttribute('stroke', 'var(--muted)');
+ cursor.setAttribute('stroke-dasharray', '4 3');
+ const marker = document.createElementNS(ns, 'circle');
+ marker.setAttribute('r', '5');
+ marker.setAttribute('fill', 'var(--accent)');
+ marker.setAttribute('stroke', 'var(--surface)');
+ svg.append(cursor, marker);
+
+ const detail = document.createElement('p');
+ detail.className = 'chart-reading';
+ const hint = 'Наведите курсор, коснитесь графика или используйте стрелки.';
+ detail.textContent = hint;
+ panel.append(detail);
+ svg.setAttribute('tabindex', '0');
+ svg.setAttribute('aria-label', label + '. ' + hint);
+
+ let index = -1;
+ function show(next) {
+  index = next;
+  const point = points[index];
+  const position = x(point);
+  cursor.style.display = marker.style.display = '';
+  cursor.setAttribute('x1', position);
+  cursor.setAttribute('x2', position);
+  marker.setAttribute('cx', position);
+  marker.setAttribute('cy', y(point));
+  detail.textContent = new Date(point.t).toLocaleString('ru-RU') + ' · ' + value(point);
+ }
+ function clear() {
+  cursor.style.display = marker.style.display = 'none';
+  detail.textContent = hint;
+ }
+ function inspect(event) {
+  const transform = svg.getScreenCTM();
+  if (!transform) return;
+  const position = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse()).x;
+  let first = 0;
+  let last = points.length - 1;
+  while (first < last) {
+   const middle = Math.floor((first + last) / 2);
+   if (x(points[middle]) < position) first = middle + 1;
+   else last = middle;
+  }
+  if (first > 0 && position - x(points[first - 1]) <= x(points[first]) - position) first--;
+  show(first);
+ }
+ svg.addEventListener('pointermove', inspect);
+ svg.addEventListener('pointerdown', inspect);
+ svg.addEventListener('pointerleave', event => {
+  if (event.pointerType !== 'touch' && document.activeElement !== svg) clear();
+ });
+ svg.addEventListener('focus', () => show(index < 0 ? points.length - 1 : index));
+ svg.addEventListener('blur', clear);
+ svg.addEventListener('keydown', event => {
+  const next = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: points.length - 1}[event.key];
+  if (!Number.isInteger(next)) return;
+  event.preventDefault();
+  show(Math.max(0, Math.min(points.length - 1, next)));
+ });
+ clear();
+}
+
 function renderTelemetry(root,status){
  latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
@@ -631,7 +700,7 @@ function renderTelemetry(root,status){
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
  renderBatteryHealth(root,status);
  renderGridTimeline(root,Number(el('telemetry-range').value));
- const grid=document.createElement('div');grid.className='telemetry-grid';root.append(grid);
+ const grid=document.createElement('div');grid.className='telemetry-grid telemetry-grid-primary';root.append(grid);
  const last=telemetry.at(-1);
  const fmt=v=>Number.isFinite(v)?Math.floor(v/60)+' ч '+Math.round(v%60)+' мин':'—';
  const range=Number(el('telemetry-range').value),gap=({1:60,7:600,30:3600}[range]||60)*3000;
@@ -643,19 +712,21 @@ function renderTelemetry(root,status){
   const caption=document.createElement('p');caption.className='settings-hint';caption.textContent=(key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период')+' · Точек: '+telemetry.filter(x=>Number.isFinite(x[key])).length+' / '+telemetry.length+(range===1?'':' (агрегировано)');panel.append(caption);
   const data=telemetry.filter(x=>Number.isFinite(x[key]));
   if(!data.length){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Нет измерений за выбранный период';panel.append(p);continue}
-  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 220');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
   const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
   const max=key==='p'?100:Math.max(1,...data.map(x=>x[key])),min=Math.min(0,...data.map(x=>x[key])),span=Math.max(1,max-min);
-  const px=t=>45+545*(t-start)/Math.max(1,end-start),py=v=>150-140*(v-min)/span;
-  for(const [a,b,state] of gridIntervals){const left=Math.max(start,a),right=Math.min(end,b);if(state===0&&right>left)add('rect',{x:px(left),y:10,width:px(right)-px(left),height:140,fill:'#d97757',opacity:'.12'})}
-  for(let i=0;i<=4;i++){const y=10+i*35;add('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});add('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Math.round(max-i*span/4)+unit}
+  const px=t=>45+545*(t-start)/Math.max(1,end-start),py=v=>190-180*(v-min)/span;
+  for(const [a,b,state] of gridIntervals){const left=Math.max(start,a),right=Math.min(end,b);if(state===0&&right>left)add('rect',{x:px(left),y:10,width:px(right)-px(left),height:180,fill:'#d97757',opacity:'.12'})}
+  for(let i=0;i<=4;i++){const y=10+i*45;add('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});add('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Math.round(max-i*span/4)+unit}
   const tickCount=range===1?5:4;
-  for(let i=0;i<=tickCount;i++){const t=start+(end-start)*i/tickCount,x=px(t);add('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});add('text',{x,y:168,'text-anchor':i===0?'start':i===tickCount?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+  for(let i=0;i<=tickCount;i++){const t=start+(end-start)*i/tickCount,x=px(t);add('line',{x1:x,x2:x,y1:10,y2:190,stroke:'var(--border)','stroke-dasharray':'3 3'});add('text',{x,y:209,'text-anchor':i===0?'start':i===tickCount?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
   let segment=[],prev=null;
   const flush=()=>{if(segment.length>1)add('polyline',{points:segment.join(' '),fill:'none',stroke:'var(--accent)','stroke-width':2.5});segment=[]};
   for(const point of telemetry){if(!Number.isFinite(point[key])||(prev&&point.t-prev.t>gap))flush();if(Number.isFinite(point[key])){segment.push(px(point.t)+','+py(point[key]));}prev=point}flush();
   for(const point of data){const dot=add('circle',{cx:px(point.t),cy:py(point[key]),r:data.length>300?1.5:3,fill:'var(--accent)',stroke:'var(--surface)','stroke-width':0.5});add('title',{},dot).textContent=new Date(point.t).toLocaleString('ru-RU')+' · '+(key==='sleep'||key==='remaining'?fmt(point[key]):point[key].toFixed(1)+unit)}
   panel.append(svg);
+  addChartInspection(panel, svg, data, title, point => px(point.t), point => py(point[key]),
+   point => point[key].toLocaleString('ru-RU', {maximumFractionDigits: 2}) + unit, 10, 190);
  }
  const usage = document.createElement('p');
  const formatWh = value => Number.isFinite(value) ? value.toFixed(2) + ' Вт·ч' : 'нет данных';
