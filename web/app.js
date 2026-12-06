@@ -284,6 +284,8 @@ function duration(minutes){
 }
 function renderInfo(status){
   const root=el('status');destroyCanvasCharts(root);root.replaceChildren();
+  const end = Date.now();
+  overviewChartDomain = {min:end - Number(el('telemetry-range').value) * 86400000,max:end};
   const info=status.battery_info||{}, charge=status.charge_control||{};
   const cards=document.createElement('div');cards.className='info-grid';
   function card(label,value,note){
@@ -346,6 +348,7 @@ function renderInfo(status){
   if(status.saved_state)statusRow('Восстановление гостей','Ожидается',null);
   root.append(details);
   enableChartControls(root);
+  if (canvasCharts.has(root)) window.echarts.connect(overviewChartGroup);
 }
 let logLimit=100;
 function renderHistory(data){
@@ -573,8 +576,20 @@ function renderGridTimeline(root,range){
  for(const [a,b,state] of gridIntervals){const left=Math.max(start,a),right=Math.min(end,b);if(right<=left||state==null)continue;const duration=right-left;if(state===1)on+=duration;else off+=duration;const rect=add('rect',{x:10+780*(left-start)/total,y:10,width:780*duration/total,height:30,fill:state===1?'#26966b':'#dc6666'});add('title',{},rect).textContent=(state===1?'Есть сеть':'Нет сети')+' · '+new Date(left).toLocaleString('ru-RU')+' — '+new Date(right).toLocaleString('ru-RU')}
  for(let i=0;i<=4;i++)add('text',{x:10+780*i/4,y:60,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':11}).textContent=new Date(start+total*i/4).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
  const fmt=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+' ч '+m%60+' мин'};
- const stats=document.createElement('p');stats.textContent='Есть сеть: '+fmt(on)+' · Нет сети: '+fmt(off)+' · Нет данных: '+fmt(Math.max(0,total-on-off))+' · Доступность по известным данным: '+(on+off?(100*on/(on+off)).toFixed(1)+'%':'—')+' · Зафиксировано отключений: '+gridTransitions;panel.append(stats,svg);
- const legend=document.createElement('p');legend.className='settings-hint';legend.textContent='Зелёный — сеть есть · Красный — сеть отсутствует · Серый — нет данных или переход между измерениями';panel.append(legend);
+ const stats=document.createElement('p');stats.textContent='Есть сеть: '+fmt(on)+' · Нет сети: '+fmt(off)+' · Нет данных: '+fmt(Math.max(0,total-on-off))+' · Доступность по известным данным: '+(on+off?(100*on/(on+off)).toFixed(1)+'%':'—')+' · Зафиксировано отключений: '+gridTransitions;panel.append(stats);
+ const history = new Map([[start,{t:start,state:2}],[end,{t:end,state:2}]]);
+ for(const [a,b,state] of gridIntervals){
+  const left=Math.max(start,a),right=Math.min(end,b);
+  if(right<=left||state==null)continue;
+  history.set(right,{t:right,state:2});
+  history.set(left,{t:left,state});
+ }
+ const gridSeries=[{key:'state',label:'Питание от розетки',unit:'',step:'end'}];
+ if(!renderCanvasChart(panel,'Доступность электросети',[...history.values()].sort((a,b)=>a.t-b.t),
+  gridSeries,{stateLabels:['Нет сети','Есть сеть','Нет данных']})){
+  panel.append(svg);
+  const legend=document.createElement('p');legend.className='settings-hint';legend.textContent='Зелёный — сеть есть · Красный — сеть отсутствует · Серый — нет данных или переход между измерениями';panel.append(legend);
+ }
 }
 function renderSleepAnalytics(root){
  const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
@@ -591,7 +606,19 @@ function renderSleepAnalytics(root){
  const start=sleepCycles[0].t,end=sleepCycles.at(-1).wake,px=t=>45+745*(t-start)/Math.max(1,end-start),py=p=>150-1.4*p;
  for(let p=0;p<=100;p+=25){shape('line',{x1:45,x2:790,y1:py(p),y2:py(p),stroke:'var(--border)'});shape('text',{x:0,y:py(p)+4,fill:'var(--muted)','font-size':11}).textContent=p+'%'}
  for(const c of sleepCycles){if(!Number.isFinite(c.before_p)||!Number.isFinite(c.after_p))continue;shape('line',{x1:px(c.t),x2:px(c.wake),y1:py(c.before_p),y2:py(c.after_p),stroke:'var(--accent)','stroke-width':2});for(const [t,p,color,label] of [[c.t,c.before_p,'#d99b40','До сна'],[c.wake,c.after_p,'#26966b','После сна']]){const dot=shape('circle',{cx:px(t),cy:py(p),r:4,fill:color});shape('title',{},dot).textContent=label+': '+p+'% · '+new Date(t*1000).toLocaleString('ru-RU')}}
- panel.append(svg);add(panel,'small','Оранжевый — до сна · Зелёный — после пробуждения');
+ const sleepPoints=sleepCycles.flatMap(c=>[
+  {t:c.t*1000,before:c.before_p},
+  {t:c.wake*1000,after:c.immediate_p??c.after_p},
+  ...(Number.isFinite(c.settled_p)&&Number.isFinite(c.settled_at)?[{t:c.settled_at*1000,settled:c.settled_p}]:[])
+ ]).sort((a,b)=>a.t-b.t);
+ const sleepSeries=[
+  {key:'before',label:'До сна',unit:'%',type:'scatter',color:'#d99b40'},
+  {key:'after',label:'Сразу после',unit:'%',type:'scatter',color:'#26966b'},
+  {key:'settled',label:'Через 8 с',unit:'%',type:'scatter',color:'#4f8be8'}
+ ];
+ if(!renderCanvasChart(panel,'Заряд перед сном и после пробуждения',sleepPoints,sleepSeries,{percent:true})){
+  panel.append(svg);add(panel,'small','Оранжевый — до сна · Зелёный — после пробуждения');
+ }
  const groups=new Map();for(const c of valid){const g=groups.get(c.planned)||{n:0,seconds:0,loss:0};g.n++;g.seconds+=c.elapsed;g.loss+=c.before_p-c.after_p;groups.set(c.planned,g)}
  for(const [minutes,g] of groups)add(panel,'p','Интервал '+minutes+' мин: '+g.n+' циклов · '+(g.loss*3600/g.seconds).toFixed(2)+' п.п./ч');
  const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);const table=document.createElement('table');wrap.append(table);const header=document.createElement('tr');table.append(header);for(const h of ['Заснул','Проснулся','План','Факт','До сна','Сразу после','Через 8 с','Потеря','Энергия после сна','Расход между снами','Питание от розетки при пробуждении'])add(header,'th',h);
@@ -691,36 +718,40 @@ function renderRecoveryHistory(root){
 }
 const canvasCharts = new Map();
 const canvasWindows = new Map();
+const overviewChartGroup = 'ppm-overview';
+let overviewChartDomain = null;
 
 function destroyCanvasCharts(root) {
+ if (root.id === 'status') window.echarts?.disconnect(overviewChartGroup);
  for (const chart of canvasCharts.get(root) || []) {
   chart.observer.disconnect();
-  chart.plot.destroy();
+  chart.plot.dispose();
  }
  canvasCharts.delete(root);
 }
 
 function renderCanvasChart(panel, label, rows, series, options = {}) {
- if (typeof window.uPlot !== 'function' || !rows.length) return false;
+ const library = window.echarts;
+ if (!library || !rows.length) return false;
  const root = panel.closest('#status, #storage-smart');
  if (!root) return false;
- const rangeKey = el('telemetry-range').value + ':' + label;
+ const linked = root.id === 'status';
+ const rangeKey = el('telemetry-range').value + ':' + (linked ? overviewChartGroup : label);
  const style = getComputedStyle(panel);
  const color = name => style.getPropertyValue(name).trim();
+ const accent = color('--accent'), muted = color('--muted'), border = color('--border');
  const mount = document.createElement('div');
- mount.className = 'canvas-chart';
+ mount.className = options.tall ? 'canvas-chart canvas-chart-tall' : 'canvas-chart';
+ mount.setAttribute('aria-label', label);
  const reading = document.createElement('p');
  reading.className = 'chart-reading';
- reading.textContent = 'Выделите участок мышью для приближения.';
+ reading.textContent = 'Наведите курсор для просмотра значений. Полоса под графиком меняет период.';
  const reset = document.createElement('button');
  reset.type = 'button';
  reset.textContent = 'Сбросить масштаб';
  const controls = document.createElement('div');
  controls.className = 'chart-controls';
- const pan = document.createElement('input');
- pan.type = 'range'; pan.min = '0'; pan.max = '1000'; pan.disabled = true;
- pan.setAttribute('aria-label','Положение окна графика «' + label + '»');
- controls.append(reset, pan);
+ controls.append(reset);
  panel.append(controls, mount, reading);
 
  const samples = [];
@@ -731,77 +762,73 @@ function renderCanvasChart(panel, label, rows, series, options = {}) {
   }
   samples.push(row);
  }
- const data = [samples.map(sample => sample.t / 1000),
-  ...series.map(item => samples.map(sample => Number.isFinite(sample[item.key]) ? sample[item.key] : null))];
- const first = data[0][0], last = data[0].at(-1);
- const domain = {min:first - (first === last ? 30 : 0), max:last + (first === last ? 30 : 0)};
+ const first = rows[0].t, last = rows.at(-1).t;
+ const min = linked && overviewChartDomain ? overviewChartDomain.min : first - (first === last ? 30000 : 0);
+ const max = linked && overviewChartDomain ? overviewChartDomain.max : last + (first === last ? 30000 : 0);
  const saved = canvasWindows.get(rangeKey);
- const fixed = (unit, side = 3, scale = 'y') => ({
-  scale, side, stroke:color('--muted'), grid:{stroke:color('--border')},
-  values:(_plot, values) => values.map(value => Number(value.toFixed(1)) + unit)
+ const start = saved?.start ?? 0, end = saved?.end ?? 100;
+ const axis = unit => ({
+  type:'value', name:unit.trim(), nameTextStyle:{color:muted},
+  axisLabel:{color:muted}, splitLine:{lineStyle:{color:border}}
  });
- const chartHeight = () => Math.max(200, Math.min(options.tall ? 360 : 270, Math.floor(mount.clientWidth * 0.5)));
- const settings = {
-  width:Math.max(1,mount.clientWidth), height:chartHeight(),
-  legend:{show:series.length > 1},
-  cursor:{drag:{x:true,y:false}, points:{size:7}},
-  scales:{x:{time:true}, y:options.percent ? {range:[0,100]} : {auto:true},
-          ...(options.secondary ? {cpu:{auto:true}} : {})},
-  axes:[{stroke:color('--muted'),grid:{stroke:color('--border')}},
-        fixed(series[0].unit), ...(options.secondary ? [fixed(' МГц',1,'cpu')] : [])],
-  series:[{}, ...series.map(item => ({label:item.label,stroke:item.color || color('--accent'),
-   scale:item.scale || 'y',width:2,dash:item.dash,points:{show:rows.length<=25,size:5},
-   value:(_plot,value) => value == null ? '—' : Number(value.toFixed(2)) + item.unit}))],
-  hooks:{
-   setCursor:[plot => {
-    const sample = samples[plot.cursor.idx];
-    if (!sample) return;
-    const values = series.filter((item,index) => plot.series[index+1].show && Number.isFinite(sample[item.key]))
-     .map(item => item.label + ' ' + sample[item.key].toLocaleString('ru-RU',{maximumFractionDigits:2}) + item.unit);
-    reading.textContent = [new Date(sample.t).toLocaleString('ru-RU'), ...values, sample.cpu_mode].filter(Boolean).join(' · ');
-   }],
-   setScale:[(plot, key) => {
-    if (key !== 'x') return;
-    const {min,max} = plot.scales.x;
-    const remaining = domain.max - domain.min - (max - min);
-    reset.disabled = remaining <= 0;
-    pan.disabled = reset.disabled;
-    pan.value = String(pan.disabled ? 0 : Math.round(1000 * (min - domain.min) / remaining));
-    if (reset.disabled) canvasWindows.delete(rangeKey);
-    else if (Number.isFinite(min) && Number.isFinite(max)) canvasWindows.set(rangeKey,{min,max});
-   }]
+ const primary = axis(series[0].unit);
+ if (options.percent) Object.assign(primary,{min:0,max:100});
+ if (options.stateLabels) Object.assign(primary,{min:0,max:2,interval:1,
+  axisLabel:{color:muted,formatter:value=>options.stateLabels[value]}});
+ const byTime = new Map(rows.map(row => [row.t,row]));
+ const formatter = items => {
+  const time = items[0]?.value?.[0];
+  if (!Number.isFinite(time)) return '';
+  const lines = [new Date(time).toLocaleString('ru-RU')];
+  for (const item of items) {
+   const value = item.value?.[1];
+   if (Number.isFinite(value)) lines.push(item.seriesName + ' · '
+    + (options.stateLabels?.[value] ?? value.toLocaleString('ru-RU',{maximumFractionDigits:2}) + series[item.seriesIndex].unit));
   }
+  const mode = byTime.get(time)?.cpu_mode;
+  if (mode) lines.push('Режим CPU · ' + mode.split(',').join(' / '));
+  reading.textContent = lines.join(' · ');
+  return lines.join('\n');
  };
+ const config = {
+  animation:false,
+  grid:{left:options.stateLabels?85:56,right:options.secondary?56:22,top:series.length>1?50:38,bottom:58},
+  toolbox:{right:12,top:0,feature:{dataZoom:{yAxisIndex:'none',title:{zoom:'Выделить период',back:'Предыдущий масштаб'}}}},
+  legend:{show:series.length>1,type:'scroll',right:85,textStyle:{color:color('--text')}},
+  tooltip:{trigger:'axis',renderMode:'richText',confine:true,axisPointer:{type:'cross'},formatter},
+  xAxis:{type:'time',min,max,axisLabel:{color:muted,hideOverlap:true},axisLine:{lineStyle:{color:border}}},
+  yAxis:[primary,...(options.secondary?[{...axis(' МГц'),splitLine:{show:false}}]:[])],
+  dataZoom:[
+   {type:'inside',xAxisIndex:0,start,end,filterMode:'none',zoomOnMouseWheel:'shift',moveOnMouseWheel:false,moveOnMouseMove:true},
+   {type:'slider',xAxisIndex:0,start,end,filterMode:'none',bottom:8,height:22,textStyle:{color:muted},borderColor:border}
+  ],
+  series:series.map(item=>({
+   type:item.type||'line',step:item.step,name:item.label,yAxisIndex:item.scale==='cpu'?1:0,
+   data:samples.map(sample=>[sample.t,Number.isFinite(sample[item.key])?sample[item.key]:null]),
+   connectNulls:false,showSymbol:rows.length<=25,symbolSize:5,
+   itemStyle:{color:item.color||accent},lineStyle:{width:2,type:item.dash?'dashed':'solid'}
+  }))
+ };
+ let plot;
  try {
-  const plot = new window.uPlot(settings, data, mount);
-  plot.setScale('x', saved && saved.min < domain.max && saved.max > domain.min ? saved : domain);
-  reset.onclick = () => plot.setScale('x', domain);
-  const setWindow = (min, span) => {
-   const start = Math.max(domain.min, Math.min(domain.max - span, min));
-   plot.setScale('x',{min:start,max:start+span});
-  };
-  pan.oninput = () => {
-   const span = plot.scales.x.max - plot.scales.x.min;
-   setWindow(domain.min + (domain.max - domain.min - span) * Number(pan.value) / 1000, span);
-  };
-  plot.over.addEventListener('wheel', event => {
-   if (!event.shiftKey || !event.deltaY) return;
-   event.preventDefault();
-   const bounds = plot.over.getBoundingClientRect();
-   const fraction = Math.max(0,Math.min(1,(event.clientX - bounds.left) / Math.max(1,bounds.width)));
-   const {min,max} = plot.scales.x;
-   const full = domain.max - domain.min;
-   const span = Math.min(full,Math.max(full/16,(max-min)*(event.deltaY<0?0.8:1.25)));
-   setWindow(min + fraction * (max-min-span),span);
-  },{passive:false});
+  plot = library.init(mount,null,{renderer:'canvas'});
+  if (linked) plot.group = overviewChartGroup;
+  plot.setOption(config);
+  reset.onclick = () => plot.dispatchAction({type:'dataZoom',start:0,end:100});
+  plot.on('datazoom', () => {
+   const zoom = plot.getOption().dataZoom[0];
+   if (zoom.start === 0 && zoom.end === 100) canvasWindows.delete(rangeKey);
+   else canvasWindows.set(rangeKey,{start:zoom.start,end:zoom.end});
+  });
   const observer = new ResizeObserver(() => {
-   if (mount.clientWidth > 0) plot.setSize({width:mount.clientWidth,height:chartHeight()});
+   if (mount.clientWidth > 0) plot.resize();
   });
   observer.observe(mount);
   if (!canvasCharts.has(root)) canvasCharts.set(root, []);
   canvasCharts.get(root).push({observer,plot});
   return true;
  } catch (error) {
+  plot?.dispose();
   controls.remove();mount.remove();reading.remove();
   console.warn('Chart unavailable', error);
   return false;

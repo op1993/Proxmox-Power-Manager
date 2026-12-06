@@ -163,8 +163,7 @@ class Handler(BaseHTTPRequestHandler):
         static = {
             '/': ('index.html', 'text/html'),
             '/app.js': ('app.js', 'text/javascript'),
-            '/uplot.js': ('node_modules/uplot/dist/uPlot.iife.min.js', 'text/javascript'),
-            '/uplot.css': ('node_modules/uplot/dist/uPlot.min.css', 'text/css'),
+            '/echarts.js': ('node_modules/echarts/dist/echarts.min.js', 'text/javascript'),
         }
         if self.path in static:
             filename, mime = static[self.path]
