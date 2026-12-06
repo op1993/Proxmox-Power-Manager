@@ -124,9 +124,49 @@ function renderRouterSettings(config){
 }
 
 let selectedHdds=[];
+function renderGuestPriorities(cfg, root) {
+ const section = document.createElement('fieldset');
+ const title = document.createElement('legend');
+ title.textContent = 'Приоритеты LXC и VM';
+ const hint = document.createElement('p');
+ hint.textContent = '0 — наивысший приоритет. Пустое поле использует стандартное значение 50.';
+ section.append(title, hint);
+ root.append(section);
+ const priorities = {...cfg.guest_priorities};
+ const guests = new Map((cfg.guest_inventory || []).map(guest => [guest.key, guest.name]));
+ if (cfg.guest_inventory === null) {
+  const error = document.createElement('p');
+  error.textContent = 'Список гостей недоступен. Показаны сохранённые приоритеты.';
+  section.append(error);
+ }
+ for (const key of Object.keys(priorities)) {
+  if (!guests.has(key)) guests.set(key, '');
+ }
+ for (const [key, name] of guests) {
+  const row = document.createElement('label');
+  row.textContent = key.replace('ct:', 'LXC ').replace('vm:', 'VM ') + (name ? ' · ' + name : '');
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.min = '0';
+  input.max = '100';
+  input.step = '1';
+  input.placeholder = '50';
+  input.value = priorities[key] ?? '';
+  input.dataset.guestPriority = key;
+  row.append(input);
+  section.append(row);
+ }
+ if (!guests.size && cfg.guest_inventory) {
+  const empty = document.createElement('p');
+  empty.textContent = 'Гости не найдены.';
+  section.append(empty);
+ }
+}
+
 function renderSettings(cfg){
   selectedHdds=(cfg.hdd_disks||[]).map(x=>({...x}));
   const root=el('settings');root.replaceChildren();el('storage-settings').replaceChildren();renderDisks();
+  renderGuestPriorities(cfg, root);
   const definitions=new Map(fields.map(field=>[field[0],field]));
   function addFields(container,keys){
     for(const key of keys){
@@ -339,7 +379,7 @@ el('oidc-login').onclick=()=>{window.location.assign('/auth/oidc/start')};
 el('login').onclick=()=>busy('login',async()=>{try{const r=await request('login',{username:el('username').value,password:el('password').value});csrf=r.csrf;el('password').value='';el('login-error').textContent='';showLogin(false);await refresh()}catch(e){el('login-error').textContent=e.message}});
 el('logout').onclick=()=>busy('logout',async()=>{try{await request('logout',{})}finally{csrf='';showLogin(true)}});
 el('refresh').onclick=()=>busy('refresh',refresh);
-el('save').onclick=()=>busy('save',async()=>{const payload={};for(const [key,,type] of fields){const inp=el('cfg-'+key);if(!inp){el('message').textContent='Сначала войдите';return}payload[key]=type==='bool'?inp.checked:(type==='str'||type==='choice')?inp.value:Number(inp.value)}payload.hdd_disks=selectedHdds;if(payload.hdd_spindown_enabled&&!selectedHdds.length){el('message').textContent='Выберите хотя бы один HDD для автоматической остановки';selectTab('settings');return}try{await request('config',payload);el('message').textContent='Настройки сохранены';await refresh()}catch(e){el('message').textContent=e.message}});
+el('save').onclick=()=>busy('save',async()=>{const payload={};for(const [key,,type] of fields){const inp=el('cfg-'+key);if(!inp){el('message').textContent='Сначала войдите';return}payload[key]=type==='bool'?inp.checked:(type==='str'||type==='choice')?inp.value:Number(inp.value)}payload.guest_priorities={};for(const input of el('settings').querySelectorAll('[data-guest-priority]')){if(!input.reportValidity())return;if(input.value!=='')payload.guest_priorities[input.dataset.guestPriority]=input.valueAsNumber}payload.hdd_disks=selectedHdds;if(payload.hdd_spindown_enabled&&!selectedHdds.length){el('message').textContent='Выберите хотя бы один HDD для автоматической остановки';selectTab('settings');return}try{await request('config',payload);el('message').textContent='Настройки сохранены';await refresh()}catch(e){el('message').textContent=e.message}});
 
 const themeButton=el('theme-toggle');
 if(themeButton){

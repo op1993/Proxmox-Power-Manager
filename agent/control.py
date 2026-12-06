@@ -7,7 +7,7 @@ STATE = pathlib.Path('/var/lib/proxmox-power-manager/state.json')
 LOCK = pathlib.Path('/run/proxmox-power-manager-config.lock')
 FIELDS = {'enabled': bool, 'sleep_threshold': int, 'low_threshold': int, 'critical_threshold': int,
           'normal_wake_minutes': int, 'low_wake_minutes': int, 'check_seconds': int, 'shutdown_timeout': int,
-          'manage_vms': bool, 'charge_control_enabled': bool, 'force_stop_sleep': bool, 'force_stop_low': bool,
+          'manage_vms': bool, 'guest_priorities': dict, 'charge_control_enabled': bool, 'force_stop_sleep': bool, 'force_stop_low': bool,
           'charge_upper_percent': int,
           'hdd_spindown_enabled': bool, 'hdd_disks': list, 'critical_action': str, 'minimum_restore_percent': int}
 
@@ -100,7 +100,13 @@ def execute(action, changes=None):
             raise ValueError('Expected date')
         return for_date(changes['date'])
     if action == 'config':
-        return read_config()
+        import power_manager
+        cfg = read_config()
+        try:
+            cfg['guest_inventory'] = power_manager.list_guests()
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            cfg['guest_inventory'] = None
+        return cfg
     if action == 'update':
         with open(LOCK,'w') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)

@@ -350,6 +350,21 @@ def restore_guests(cfg):
     else: log.error('Restore incomplete; state retained: %s',failed)
 
 
+def list_guests():
+    guests = []
+    for kind, command in (('ct', 'pct'), ('vm', 'qm')):
+        result = run(command, 'list', timeout=10, check=False)
+        if result.returncode:
+            raise RuntimeError(f'Unable to list {kind} guests')
+        for line in result.stdout.splitlines()[1:]:
+            columns = line.split(maxsplit=3)
+            if len(columns) >= 3 and columns[0].isascii() and columns[0].isdigit():
+                name = columns[3] if kind == 'ct' and len(columns) > 3 else columns[1] if kind == 'vm' else ''
+                guests.append({'key': f'{kind}:{columns[0]}', 'name': name})
+    return guests
+
+
+
 def status(cfg):
     return dict(ac_online=ac_online(cfg), battery_percent=read_int(cfg['battery_path']),
                 enabled=cfg['enabled'], saved_state=state(),
