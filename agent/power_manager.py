@@ -292,6 +292,15 @@ def hdd_start(cfg):
     return {'ok': True, 'started': len(cfg['hdd_disks'])}
 
 
+def record_restore(kind, guest, started, success):
+    try:
+        from contextlib import closing
+        with closing(telemetry_db()) as db, db:
+            db.execute('INSERT INTO recovery (t,kind,guest,seconds,success) VALUES (?,?,?,?,?)',
+                       (int(time.time()),kind,str(guest),time.monotonic()-started,int(success)))
+    except Exception:
+        log.warning('Recovery telemetry unavailable', exc_info=True)
+
 def restore_guests(cfg):
     saved = state()
     if saved is None: return
@@ -308,14 +317,18 @@ def restore_guests(cfg):
     failed=[]
     for ct in saved['containers']:
         if not ct_running(ct):
+            started=time.monotonic()
             try: run('pct','start',str(ct))
             except (OSError,subprocess.SubprocessError) as e:
                 log.error('LXC %s restore failed: %s',ct,e); failed.append(f'ct:{ct}')
+            finally: record_restore('ct',ct,started,ct_running(ct))
     for vm in saved['vms']:
         if not vm_running(vm):
+            started=time.monotonic()
             try: run('qm','start',str(vm))
             except (OSError,subprocess.SubprocessError) as e:
                 log.error('VM %s restore failed: %s',vm,e); failed.append(f'vm:{vm}')
+            finally: record_restore('vm',vm,started,vm_running(vm))
     if not failed and all(ct_running(c) for c in saved['containers']) and all(vm_running(v) for v in saved['vms']):
         STATE.unlink(missing_ok=True)
         log.info('All recorded guests restored; state cleared')
@@ -380,6 +393,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS estimates (t INTEGER PRIMARY KEY, remaining REAL, sleep REAL, low REAL, critical REAL, draw REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS sleep_cycles (t INTEGER PRIMARY KEY, wake INTEGER, planned INTEGER, before_p REAL, after_p REAL, before_wh REAL, after_wh REAL, ac INTEGER, elapsed REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS health (t INTEGER PRIMARY KEY, health REAL, full REAL, temperature REAL, ram REAL, load1 REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS recovery (t INTEGER, kind TEXT, guest TEXT, seconds REAL, success INTEGER)')
     return db
 
 def record_telemetry(st, cfg):
@@ -409,7 +423,7 @@ def record_telemetry(st, cfg):
                     if cfg['enabled'] and p>0:
                         sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
         db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
-        for table in ('samples','estimates','sleep_cycles','health'):
+        for table in ('samples','estimates','sleep_cycles','health','recovery'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def read_telemetry(days):
@@ -429,9 +443,10 @@ def read_telemetry(days):
         else:
             intervals.append([t*1000,next_t*1000,state])
     with closing(telemetry_db()) as db:
+        recovery = [dict(zip(('t','kind','guest','seconds','success'),row)) for row in db.execute('SELECT t,kind,guest,seconds,success FROM recovery WHERE t>=? ORDER BY t DESC LIMIT 500',(int(time.time())-days*86400,))]
         health = [dict(zip(('t','health','full','temperature','ram','load1'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(t),AVG(health),AVG(full),AVG(temperature),AVG(ram),AVG(load1) FROM health WHERE t>=? GROUP BY t / ? ORDER BY MAX(t)',(int(time.time())-days*86400,bucket))]
         cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
-    return {'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+    return {'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
