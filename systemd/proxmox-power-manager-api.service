@@ -3,6 +3,7 @@ Description=Proxmox Power Manager HTTPS Agent API
 After=network-online.target
 Wants=network-online.target
 [Service]
+LogNamespace=ppm
 Type=simple
 EnvironmentFile=/etc/proxmox-power-manager/api.env
 ExecStart=/usr/bin/python3 /opt/proxmox-power-manager/agent/api.py
