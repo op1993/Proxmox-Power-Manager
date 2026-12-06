@@ -419,6 +419,14 @@ function renderSleepAnalytics(root){
  for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',fmt(c.elapsed),percent(c.before_p),percent(c.after_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
  if(sleepCycles.length>100)add(panel,'small','Показаны последние 100 циклов; график и статистика учитывают весь выбранный период.');
 }
+function renderBatteryHealth(root,status){
+ const b=status.battery_info||{},panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
+ const add=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;panel.append(n);return n};
+ const fmt=(v,u)=>Number.isFinite(v)?v+u:'—';
+ add('h3','Здоровье аккумулятора');add('strong',fmt(b.health_percent,'%'));
+ add('p','Фактическая ёмкость: '+fmt(b.energy_full_wh,' Вт·ч')+' · Заводская: '+fmt(b.design_wh,' Вт·ч')+' · Циклы: '+fmt(b.cycle_count,''));
+ add('small','Оценка по данным контроллера батареи; недоступные показатели не подменяются нулями.');
+}
 function renderTelemetry(root,status){
  latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
@@ -428,6 +436,7 @@ function renderTelemetry(root,status){
  const gauge=document.createElement('div');gauge.className='battery-gauge';gauge.style.setProperty('--level',(Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0)+'%');gauge.style.setProperty('--gauge-color',percent<=20?'#ef7777':percent<=35?'#d99b40':'var(--green)');
  const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
  const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
+ renderBatteryHealth(root,status);
  renderGridTimeline(root,Number(el('telemetry-range').value));
  const grid=document.createElement('div');grid.className='telemetry-grid';root.append(grid);
  const last=telemetry.at(-1);
