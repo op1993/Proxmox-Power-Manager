@@ -20,7 +20,7 @@ def for_date(date_text):
     start = day.isoformat() + ' 00:00:00'
     end = (day + datetime.timedelta(days=1)).isoformat() + ' 00:00:00'
     result = subprocess.run(
-        ['journalctl', '-u', 'proxmox-power-manager.service',
+        ['journalctl', '-u', 'proxmox-power-manager.service', '-u', 'proxmox-power-manager-api.service',
          '--since', start, '--until', end, '--output=json', '--no-pager'],
         capture_output=True, text=True, timeout=15, check=True)
     events = []
@@ -30,6 +30,10 @@ def for_date(date_text):
             message = item.get('MESSAGE', '')
             pos = message.find(PREFIX)
             if pos < 0:
+                if not isinstance(message, str): continue
+                # Only known agent diagnostic messages; never expose arbitrary request data.
+                if not message.startswith(('AC=', 'Router DNS', 'HDD ', 'RTC ', 'Cycle failed', 'Telemetry unavailable', 'Event monitoring unavailable')) and not any((' '+level+' '+prefix) in message for level in ('INFO','WARNING','ERROR') for prefix in ('AC=', 'Router DNS', 'HDD ', 'RTC ', 'Cycle failed', 'Telemetry unavailable', 'Event monitoring unavailable')): continue
+                events.append({'timestamp_ms': int(item['__REALTIME_TIMESTAMP']) // 1000, 'type':'DIAGNOSTIC', 'reason':message[:500], 'level':'ERROR' if ' ERROR ' in message else 'WARN' if ' WARNING ' in message else 'INFO'})
                 continue
             event = json.loads(message[pos + len(PREFIX):])
             if not isinstance(event, dict) or not isinstance(event.get('type'), str):
