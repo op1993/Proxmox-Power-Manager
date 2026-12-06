@@ -115,6 +115,10 @@ function renderRouterSettings(config){
   const test=document.createElement('button');test.type='button';test.textContent='Проверить подключение (без изменения DNS)';
   test.onclick=async()=>{test.disabled=true;try{const result=await request('router/test',{});message.textContent='Подключение успешно. DNS роутера: '+JSON.stringify(result.dns)}catch(e){message.textContent='Проверка: '+e.message}finally{test.disabled=false}};
   section.append(button,test,message);
+  for(const [mode,title] of [['normal','Применить основной DNS'],['backup','Применить резервный DNS']]){
+    const apply=document.createElement('button');apply.type='button';apply.textContent=title;section.append(apply);
+    apply.onclick=async()=>{if(!confirm(title+'? Используются сохранённые настройки.'))return;const buttons=[...section.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{const result=await request('router/apply',{mode});message.textContent='DNS применён: '+JSON.stringify(result.dns)}catch(e){message.textContent=e.message}finally{buttons.forEach(b=>b.disabled=false)}};
+  }
   root.append(section);
 
 }
