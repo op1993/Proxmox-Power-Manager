@@ -419,6 +419,15 @@ el('history-date').value=localHistoryDate();
 el('history-date').addEventListener('change',loadHistory);
 el('history-today').onclick=()=>{el('history-date').value=localHistoryDate();loadHistory()};
 const tabs=['overview','history','settings','network','notifications','security','storage'];
+const compactNavigation = window.matchMedia('(max-width: 800px)');
+let activePanel = 'overview';
+function placePanelSections(){
+ const menu=el('panel-subnav');
+ const button=el('tab-'+activePanel);
+ if(compactNavigation.matches) button.parentElement.after(menu);
+ else button.after(menu);
+}
+compactNavigation.addEventListener('change',placePanelSections);
 const sectionLinks = {
  overview:[['overview-power','Заряд и питание'],['overview-charts','Графики питания'],
   ['overview-outages','Отключения сети'],['overview-sleep','Сон и восстановление'],
@@ -429,6 +438,8 @@ const sectionLinks = {
  storage:[['storage-smart','Диагностика SMART'],['settings-hdd_spindown_enabled','Остановка HDD']]
 };
 function showPanelSections(tab) {
+ activePanel=tab;
+ placePanelSections();
  const menu=el('panel-subnav');
  menu.replaceChildren();
  const links=sectionLinks[tab]||[];
@@ -465,8 +476,8 @@ function selectTab(name,focus=false){
   for(const tab of tabs){
     const active=tab===name;
     const button=el('tab-'+tab);
-    button.setAttribute('aria-selected',String(active));
-    button.tabIndex=active?0:-1;
+    if(active)button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
     el('panel-'+tab).hidden=!active;
   }
   showPanelSections(name);
