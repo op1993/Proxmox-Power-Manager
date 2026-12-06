@@ -442,3 +442,13 @@ Run `ppm backup` as root to create a settings archive in
 recorded in the installation manifest, the managed web LXC settings. The
 archive contains credentials. Keep it private. It excludes guest disks and
 telemetry.
+
+
+### Start an update from the web UI
+
+Host administrators can enable this option by creating the root-managed file
+`/etc/proxmox-power-manager/web-updates-enabled` on the Proxmox host. The UI
+starts the same `ppm update` command used on the host, using the update ref
+configured there. The update script attempts to restore the previous
+application files when deployment fails. Check the result with
+`journalctl -u proxmox-power-manager-update.service` on the host.

@@ -9,6 +9,8 @@ log_step() {
   step=$((step + 1))
   printf '\n[%s] [Step %02d] %s (elapsed %ss)\n' "$(date '+%H:%M:%S')" "$step" "$*" "$((SECONDS - started_at))"
 }
+exec 9>/run/proxmox-power-manager-update.lock
+flock -n 9 || { echo 'Another PPM update is running' >&2; exit 1; }
 BASE=/opt/proxmox-power-manager
 CFG=/etc/proxmox-power-manager
 [[ -f "$BASE/agent/power_manager.py" ]] || { echo 'Host agent not installed' >&2; exit 1; }

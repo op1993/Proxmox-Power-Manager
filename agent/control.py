@@ -44,6 +44,29 @@ def validate(old, changes):
     return new
 
 def execute(action, changes=None):
+    if action in ('release-status', 'release-update'):
+        allowed = CONFIG.with_name('web-updates-enabled').is_file()
+        if action == 'release-update':
+            if changes != {}:
+                raise ValueError('Unexpected update parameters')
+            if not allowed:
+                raise ValueError('Web updates are disabled on the Proxmox host')
+            if STATE.exists():
+                raise ValueError('Guest recovery is pending')
+            result = subprocess.run(
+                ['/usr/bin/systemd-run', '--quiet', '--no-block', '--unit=proxmox-power-manager-update',
+                 '--property=Type=oneshot', '/usr/local/bin/ppm', 'update'],
+                timeout=10, capture_output=True)
+            if result.returncode:
+                raise ValueError('Update could not start; check the host update unit')
+            return {'ok': True}
+        result = subprocess.run(
+            ['/usr/bin/systemctl', 'show', 'proxmox-power-manager-update.service',
+             '--property=ActiveState', '--property=Result'], timeout=5,
+            capture_output=True, text=True)
+        fields = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        return {'enabled': allowed, 'state': fields.get('ActiveState', 'unknown'),
+                'result': fields.get('Result', '')}
     if action == 'telemetry':
         import power_manager
         if not isinstance(changes, dict) or set(changes) != {'days'}: raise ValueError('Expected days')

@@ -123,6 +123,40 @@ function renderRouterSettings(config){
 
 }
 
+async function renderReleaseSettings() {
+ const root = el('release-settings');
+ root.replaceChildren();
+ const heading = document.createElement('h3');
+ heading.textContent = 'Обновление PPM';
+ const status = document.createElement('p');
+ status.setAttribute('role', 'status');
+ const button = document.createElement('button');
+ button.type = 'button';
+ button.textContent = 'Начать обновление';
+ button.disabled = true;
+ root.append(heading, status, button);
+ async function load() {
+  const release = await request('release');
+  const running = ['active', 'activating', 'deactivating'].includes(release.state);
+  status.textContent = running ? 'Обновление выполняется' :
+   release.state === 'failed' ? 'Обновление завершилось ошибкой. Проверьте журнал на хосте.' :
+   release.enabled ? 'Обновление через веб-интерфейс доступно' : 'Обновление через веб-интерфейс отключено на хосте';
+  button.disabled = running || !release.enabled;
+ }
+ button.onclick = async () => {
+  button.disabled = true;
+  try {
+   await request('release', {});
+   status.textContent = 'Обновление запущено. После перезапуска PPM обновите страницу.';
+  } catch (error) {
+   status.textContent = error.message;
+   button.disabled = false;
+  }
+ };
+ try { await load(); }
+ catch (error) { status.textContent = error.message; }
+}
+
 let selectedHdds=[];
 function renderGuestPriorities(cfg, root) {
  const section = document.createElement('fieldset');
@@ -374,7 +408,7 @@ for(const [i,name] of tabs.entries()){
 }
 function showLogin(show){el('login-panel').hidden=!show;el('dashboard').hidden=show}
 async function checkSession(){try{const s=await request('session');csrf=s.csrf||'';showLogin(!s.authenticated);el('oidc-login').hidden=!s.oidc_enabled;el('username').parentElement.hidden=!s.local_login_enabled;el('password').parentElement.hidden=!s.local_login_enabled;el('login').hidden=!s.local_login_enabled;if(s.authenticated)await refresh()}catch(e){showLogin(true);el('login-error').textContent=e.message}}
-async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);markUpdated();loadTelemetry();renderSettings(cfg);renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
+async function refresh(){el('status').textContent='Загрузка состояния...';try{const [status,cfg,history,disks,auth,router,telegram]=await Promise.all([request('status'),request('config'),request('history/date',{date:el('history-date').value}).catch(e=>({error:e.message})),request('hdd/disks').catch(e=>({disks:[],error:e.message})),request('auth/config'),request('router/config').catch(e=>({error:e.message})),request('telegram/config').catch(e=>({error:e.message}))]);discoveredHdds=disks.disks||[];hddDiscoveryError=disks.error||'';renderInfo(status);markUpdated();loadTelemetry();renderSettings(cfg);renderReleaseSettings();renderAuthSettings(auth);if(telegram.error)el('telegram-settings').textContent='Telegram недоступен: '+telegram.error;else renderTelegramSettings(telegram);if(router.error)el('router-settings').textContent='Настройки DNS недоступны: '+router.error;else renderRouterSettings(router);if(history.error)el('history').textContent='Не удалось загрузить историю: '+history.error;else renderHistory(history)}catch(e){el('status').textContent='Не удалось загрузить состояние';el('message').textContent=e.message;if(e.message.includes('Authentication'))showLogin(true)}}
 el('oidc-login').onclick=()=>{window.location.assign('/auth/oidc/start')};
 el('login').onclick=()=>busy('login',async()=>{try{const r=await request('login',{username:el('username').value,password:el('password').value});csrf=r.csrf;el('password').value='';el('login-error').textContent='';showLogin(false);await refresh()}catch(e){el('login-error').textContent=e.message}});
 el('logout').onclick=()=>busy('logout',async()=>{try{await request('logout',{})}finally{csrf='';showLogin(true)}});

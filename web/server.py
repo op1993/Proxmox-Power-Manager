@@ -60,7 +60,8 @@ def audit_events(date):
 
 def call(command, payload=None):
     routes = {'telemetry': ('POST', '/v1/telemetry'), 'status': ('GET', '/v1/status'), 'config': ('GET', '/v1/config'),
-              'update': ('POST', '/v1/config'), 'dry-run': ('POST', '/v1/dry-run'), 'history': ('GET', '/v1/history'), 'history-date': ('POST', '/v1/history/date'), 'router-history': ('GET', '/v1/router/history'), 'telegram-config': ('GET', '/v1/telegram/config'), 'telegram-update': ('POST', '/v1/telegram/config'), 'telegram-test': ('POST', '/v1/telegram/test'), 'hdd-start': ('POST', '/v1/hdd/start'), 'hdd-list': ('GET', '/v1/hdd/disks')}
+              'update': ('POST', '/v1/config'), 'dry-run': ('POST', '/v1/dry-run'), 'history': ('GET', '/v1/history'), 'history-date': ('POST', '/v1/history/date'), 'router-history': ('GET', '/v1/router/history'), 'telegram-config': ('GET', '/v1/telegram/config'), 'telegram-update': ('POST', '/v1/telegram/config'), 'telegram-test': ('POST', '/v1/telegram/test'), 'hdd-start': ('POST', '/v1/hdd/start'), 'hdd-list': ('GET', '/v1/hdd/disks'),
+              'release-status': ('GET', '/v1/release'), 'release-update': ('POST', '/v1/release')}
     method, path = routes[command]
     token = pathlib.Path(API_TOKEN_FILE).read_text().strip()
     data = json.dumps(payload if payload is not None else {}).encode() if method == 'POST' else None
@@ -179,6 +180,8 @@ class Handler(BaseHTTPRequestHandler):
         if not nonce:
             return self.send_json(401, {'error': 'Authentication required'})
         try:
+            if self.path == '/api/release':
+                return self.send_json(200, call('release-status'))
             if self.path == '/api/status':
                 return self.send_json(200, call('status'))
             if self.path == '/api/history':
@@ -262,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
                 cookie += '; Secure'
             return self.send_json(200, {'ok': True}, cookie)
         try:
+            if self.path == '/api/release':
+                return self.send_json(202, call('release-update', payload))
             if self.path == '/api/logs/clear':
                 if payload: raise ValueError('Unexpected parameters')
                 with AUDIT_LOCK, audit_db() as db:
