@@ -419,3 +419,26 @@ The installer verifies that the LXC can authenticate to the host HTTPS API, but 
 
 Automatic uninstall after deleting the web LXC is **not implemented**. The observer (`scripts/cleanup_watch.py`) can mark confirmed absence of an installer-created container after repeated cluster checks; it does not remove host components. The read-only `scripts/cleanup_plan.py` may display eligibility, but neither it nor the `automatic_cleanup` policy performs deletion. Use the **manual uninstall** procedure in Quick start above. Do not assume that deleting the LXC disables the host power-management agent.
 
+
+
+### Recovery checks and settings backup
+
+To check service reachability after saved guests have started, create
+`/etc/proxmox-power-manager/service-checks.json` on the Proxmox host with up
+to 12 entries. TCP connection success checks the listening port. It does
+not verify the application's response or authentication.
+
+```json
+[
+  {"name": "Example HTTPS service", "address": "192.0.2.10", "port": 443}
+]
+```
+
+Results appear in the power event history. Unreachable services are also
+listed in the recovery notification when Telegram notifications are enabled.
+
+Run `ppm backup` as root to create a settings archive in
+`/var/backups/proxmox-power-manager/`. It includes host settings and, when
+recorded in the installation manifest, the managed web LXC settings. The
+archive contains credentials. Keep it private. It excludes guest disks and
+telemetry.

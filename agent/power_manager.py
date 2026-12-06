@@ -309,6 +309,43 @@ def record_restore(kind, guest, started, success):
     except Exception:
         log.warning('Recovery telemetry unavailable', exc_info=True)
 
+def check_restored_services():
+    """Check TCP endpoints configured by the Proxmox administrator."""
+    from ipaddress import ip_address
+    from socket import create_connection
+    from power_events import emit
+
+    path = CONFIG.with_name('service-checks.json')
+    if not path.exists():
+        return []
+    targets = json.loads(path.read_text())
+    if not isinstance(targets, list) or len(targets) > 12:
+        raise ValueError('Expected up to 12 service checks')
+    endpoints = []
+    for target in targets:
+        if not isinstance(target, dict) or set(target) != {'name', 'address', 'port'}:
+            raise ValueError('Expected name, address and port')
+        name, address, port = (target[key] for key in ('name', 'address', 'port'))
+        if not isinstance(name, str) or not name.isprintable() or not 1 <= len(name) <= 80:
+            raise ValueError('Invalid service name')
+        if not isinstance(address, str) or type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError('Invalid service endpoint')
+        endpoints.append((name, str(ip_address(address)), port))
+
+    unavailable = []
+    for name, address, port in endpoints:
+        try:
+            with create_connection((address, port), timeout=1):
+                pass
+        except OSError:
+            unavailable.append(name)
+            emit('SERVICE_UNAVAILABLE', reason=f'TCP недоступен: {name}')
+        else:
+            emit('SERVICE_AVAILABLE', reason=f'TCP доступен: {name}')
+    return unavailable
+
+
+
 def restore_guests(cfg):
     saved = state()
     if saved is None: return
@@ -346,7 +383,15 @@ def restore_guests(cfg):
         log.info('All recorded guests restored; state cleared')
         __import__('power_events').emit('GUESTS_RESTORED', reason='Электросеть восстановлена')
         from telegram_notify import send
-        send('✅ Proxmox Power Manager: сервер полностью восстановлен. Все ранее остановленные контейнеры и виртуальные машины запущены.', 'fully_restored')
+        message = 'Proxmox Power Manager: все ранее остановленные LXC и VM запущены.'
+        try:
+            unavailable = check_restored_services()
+            if unavailable:
+                message += ' TCP недоступен: ' + ', '.join(unavailable)
+        except (OSError, ValueError):
+            log.warning('Cannot check restored services', exc_info=True)
+            message += ' Проверка доступности сервисов завершилась ошибкой.'
+        send(message, 'fully_restored')
     else: log.error('Restore incomplete; state retained: %s',failed)
 
 
