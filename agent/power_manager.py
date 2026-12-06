@@ -421,6 +421,7 @@ def status(cfg):
                 enabled=cfg['enabled'], saved_state=state(),
                 running_containers=running_cts(), running_vms=running_vms(),
                 cpu_governors=read_cpu_governors(),
+                cpu_frequency=read_cpu_frequency(),
                 charge_control=__import__('charge_control').report(cfg),
                 battery_info=__import__('battery_info').snapshot(cfg['battery_path'],
                     cfg['charge_upper_percent'] if cfg['charge_control_enabled'] else 100))
@@ -560,6 +561,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS health (t INTEGER PRIMARY KEY, health REAL, full REAL, temperature REAL, ram REAL, load1 REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS recovery (t INTEGER, kind TEXT, guest TEXT, seconds REAL, success INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS hardware (t INTEGER PRIMARY KEY, cpu REAL, fan REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS cpu_frequency (t INTEGER PRIMARY KEY, mhz REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS cpu_cores (t INTEGER, core TEXT, usage REAL, PRIMARY KEY(t,core))')
     db.execute('CREATE TABLE IF NOT EXISTS battery_temperature (t INTEGER PRIMARY KEY, temperature REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS smart_history (t INTEGER, identity TEXT, device TEXT, passed INTEGER, temperature REAL, details TEXT, PRIMARY KEY(t,identity))')
@@ -581,6 +583,9 @@ def record_telemetry(st, cfg):
         db.execute('INSERT OR REPLACE INTO battery_temperature VALUES (?,?)',(now,battery_temp))
         db.executemany('INSERT OR REPLACE INTO cpu_cores VALUES (?,?,?)',[(now,k,v) for k,v in m['cores'].items()])
         db.execute('INSERT OR REPLACE INTO hardware VALUES (?,?,?)',(now,m['cpu_percent'],m['fan_rpm']))
+        frequency = st.get('cpu_frequency')
+        if frequency is not None:
+            db.execute('INSERT OR REPLACE INTO cpu_frequency VALUES (?,?)', (now, frequency['average_mhz']))
         db.execute('INSERT OR REPLACE INTO health VALUES (?,?,?,?,?,?)',(now,b.get('health_percent'),b.get('energy_full_wh'),m['temperature'],m['ram_percent'],m['load1']))
         remaining = sleep = low = critical = draw = None
         if not ac and b.get('status') == 'Discharging':
@@ -599,7 +604,7 @@ def record_telemetry(st, cfg):
                     if cfg['enabled'] and p>0:
                         sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
         db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
-        for table in ('samples','estimates','sleep_cycles','health','recovery','hardware','cpu_cores','battery_temperature','smart_history'):
+        for table in ('samples','estimates','sleep_cycles','health','recovery','hardware','cpu_cores','cpu_frequency','battery_temperature','smart_history'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def battery_usage(db, since):
@@ -687,11 +692,29 @@ def read_telemetry(days):
                 sample['indicators'] = indicators[key]
         cores = [dict(zip(('t','core','usage'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(t),core,AVG(usage) FROM cpu_cores WHERE t>=? GROUP BY t / ?,core ORDER BY MAX(t),core',(int(time.time())-days*86400,bucket))]
         recovery = [dict(zip(('t','kind','guest','seconds','success'),row)) for row in db.execute('SELECT t,kind,guest,seconds,success FROM recovery WHERE t>=? ORDER BY t DESC LIMIT 500',(int(time.time())-days*86400,))]
-        health = [dict(zip(('t','health','full','temperature','ram','load1','cpu','fan','battery_temp'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(h.t),AVG(h.health),AVG(h.full),AVG(h.temperature),AVG(h.ram),AVG(h.load1),AVG(x.cpu),AVG(x.fan),AVG(b.temperature) FROM health h LEFT JOIN hardware x ON x.t=h.t LEFT JOIN battery_temperature b ON b.t=h.t WHERE h.t>=? GROUP BY h.t / ? ORDER BY MAX(h.t)',(int(time.time())-days*86400,bucket))]
+        health = [dict(zip(('t','health','full','temperature','ram','load1','cpu','fan','battery_temp','cpu_mhz'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(h.t),AVG(h.health),AVG(h.full),AVG(h.temperature),AVG(h.ram),AVG(h.load1),AVG(x.cpu),AVG(x.fan),AVG(b.temperature),AVG(f.mhz) FROM health h LEFT JOIN hardware x ON x.t=h.t LEFT JOIN battery_temperature b ON b.t=h.t LEFT JOIN cpu_frequency f ON f.t=h.t WHERE h.t>=? GROUP BY h.t / ? ORDER BY MAX(h.t)',(int(time.time())-days*86400,bucket))]
         cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
     return {'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
+
+
+def read_cpu_frequency():
+    frequencies = []
+    for policy in sorted(CPU_POLICIES.glob('policy*')):
+        for attribute in ('cpuinfo_cur_freq', 'scaling_cur_freq'):
+            try:
+                khz = read_int(policy / attribute)
+            except (OSError, ValueError):
+                continue
+            if khz > 0:
+                frequencies.append(khz / 1000)
+                break
+    if not frequencies:
+        return None
+    return {'average_mhz': sum(frequencies) / len(frequencies),
+            'min_mhz': min(frequencies), 'max_mhz': max(frequencies)}
+
 
 
 def read_cpu_governors():

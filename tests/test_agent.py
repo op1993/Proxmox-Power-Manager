@@ -12,6 +12,21 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_cpu_frequency_prefers_hardware_and_falls_back_to_scaling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(ppm, 'CPU_POLICIES', root):
+                self.assertIsNone(ppm.read_cpu_frequency())
+                for name in ('policy0', 'policy1', 'policy2'):
+                    (root / name).mkdir()
+                (root / 'policy0/cpuinfo_cur_freq').write_text('800000\n')
+                (root / 'policy0/scaling_cur_freq').write_text('1600000\n')
+                (root / 'policy1/scaling_cur_freq').write_text('2000000\n')
+                (root / 'policy2/scaling_cur_freq').write_text('0\n')
+                self.assertEqual(ppm.read_cpu_frequency(), {
+                    'average_mhz': 1400, 'min_mhz': 800, 'max_mhz': 2000})
+
+
     def test_smart_indicators_preserve_zero_and_omit_unavailable_values(self):
         import json
 
