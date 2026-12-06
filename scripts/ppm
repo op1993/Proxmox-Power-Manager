@@ -18,6 +18,36 @@ case "${1:-help}" in
       "https://raw.githubusercontent.com/op1993/Proxmox-Power-Manager/$ref/update.sh" -o "$tmp"
     PPM_REF="$ref" bash "$tmp"
     ;;
+  backup)
+    [[ $# -eq 1 ]] || { echo 'Usage: ppm backup' >&2; exit 2; }
+    umask 077
+    destination=/var/backups/proxmox-power-manager
+    mkdir -p -- "$destination"
+    stage="$(mktemp -d "$destination/.settings.XXXXXXXX")"
+    trap 'rm -f -- "$stage/host.tar.gz" "$stage/web.tar.gz" "$stage/settings.tar.gz"; rmdir -- "$stage"' EXIT
+    tar -C /etc -czf "$stage/host.tar.gz" proxmox-power-manager
+    if [[ -f "$CFG/installation.json" ]]; then
+      ctid="$(python3 -c '
+import json, sys
+with open(sys.argv[1]) as source:
+    value = json.load(source).get("web_ctid")
+if value is not None:
+    if type(value) is not int or not 100 <= value <= 999999:
+        raise SystemExit("Invalid managed web CTID")
+    print(value)
+' "$CFG/installation.json")"
+      if [[ -n "$ctid" ]]; then
+        pct exec "$ctid" -- tar -C /etc -czf - proxmox-power-manager > "$stage/web.tar.gz"
+        tar -C "$stage" -czf "$stage/settings.tar.gz" host.tar.gz web.tar.gz
+      fi
+    fi
+    if [[ ! -f "$stage/settings.tar.gz" ]]; then
+      tar -C "$stage" -czf "$stage/settings.tar.gz" host.tar.gz
+    fi
+    backup="$destination/settings-$(date -u +%Y%m%dT%H%M%SZ)-${stage##*.}.tar.gz"
+    mv -- "$stage/settings.tar.gz" "$backup"
+    printf '%s\n' "$backup"
+    ;;
   status)
     [[ $# -eq 1 ]] || { echo 'Usage: ppm status' >&2; exit 2; }
     exec python3 /opt/proxmox-power-manager/agent/power_manager.py status
@@ -28,7 +58,7 @@ case "${1:-help}" in
     if [[ -f "$CFG/update-ref" ]]; then cat "$CFG/update-ref"; else echo feature/installer-v0.6; fi
     ;;
   help|-h|--help)
-    printf 'Usage: ppm {update|status|version}\n'
+    printf 'Usage: ppm {update|backup|status|version}\n'
     ;;
   *)
     echo "Unknown command: $1" >&2; exit 2
