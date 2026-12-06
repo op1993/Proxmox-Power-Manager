@@ -379,7 +379,7 @@ function renderDisks(){
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[];telemetryError=e.message}if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 function renderGridTimeline(root,range){
@@ -418,6 +418,31 @@ function renderSleepAnalytics(root){
  const percent=v=>Number.isFinite(v)?v+'%':'—';
  for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',fmt(c.elapsed),percent(c.before_p),percent(c.after_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
  if(sleepCycles.length>100)add(panel,'small','Показаны последние 100 циклов; график и статистика учитывают весь выбранный период.');
+}
+function renderExtraAnalytics(root){
+ const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
+ const add=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;panel.append(n);return n};
+ add('h3','История состояния оборудования');
+ const ns='http://www.w3.org/2000/svg';
+ for(const [key,label,unit] of [['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['temperature','Температура CPU / ACPI',' °C'],['ram','Использование RAM','%'],['load1','Load average (1 мин)','']]){
+ const points=healthHistory.filter(p=>Number.isFinite(p[key]));add('h4',label);
+ if(!points.length){add('p','Нет данных');continue}
+ const values=points.map(p=>p[key]),min=Math.min(...values),max=Math.max(...values),last=values.at(-1);
+ add('p','Последнее: '+last.toFixed(1)+unit+' · Мин: '+min.toFixed(1)+unit+' · Макс: '+max.toFixed(1)+unit);
+ const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 800 100');svg.style.width='100%';const start=points[0].t,end=points.at(-1).t;
+ const line=document.createElementNS(ns,'path');let d='',prev=null;const gap=({1:60,7:600,30:3600}[Number(el('telemetry-range').value)]||60)*3000;
+ for(const p of points){d+=(prev===null||p.t-prev>gap?'M':'L')+(10+780*(p.t-start)/Math.max(1,end-start))+' '+(90-80*(p[key]-min)/Math.max(0.01,max-min))+' ';prev=p.t}
+ line.setAttribute('d',d);line.setAttribute('fill','none');line.setAttribute('stroke','#26966b');line.setAttribute('stroke-width','2');svg.append(line);panel.append(svg);
+ }
+ const stats=document.createElement('div');stats.className='chart-panel';root.append(stats);
+ const h=document.createElement('h3');h.textContent='Статистика электросети';stats.append(h);
+ const off=gridIntervals.filter(x=>x[2]===0).map(x=>(x[1]-x[0])/3600000);
+ const p=document.createElement('p');p.textContent='Подтверждённые отключения: '+gridTransitions+' · Без сети по наблюдениям: '+off.reduce((a,b)=>a+b,0).toFixed(2)+' ч · Максимальный непрерывный наблюдаемый отрезок: '+Math.max(0,...off).toFixed(2)+' ч';stats.append(p);
+ const note=document.createElement('small');note.textContent='Периоды сна и пропуски измерений не считаются отключениями.';stats.append(note);
+ const groups=new Map();for(const c of sleepCycles){if(c.ac!==0||c.elapsed<60||!Number.isFinite(c.before_p)||!Number.isFinite(c.after_p)||c.before_p<c.after_p)continue;const g=groups.get(c.planned)||{n:0,loss:0,seconds:0};g.n++;g.loss+=c.before_p-c.after_p;g.seconds+=c.elapsed;groups.set(c.planned,g)}
+ const eligible=[...groups].filter(([k,g])=>g.n>=5&&g.seconds>=3600).sort((a,b)=>a[1].loss/a[1].seconds-b[1].loss/b[1].seconds);
+ const rec=document.createElement('p');rec.textContent=eligible.length>=2?'Рекомендация: проверить интервал '+eligible[0][0]+' мин — у него наименьшая наблюдаемая потеря заряда за час цикла. Это не учитывает расход между циклами.':'Для сравнения интервалов нужно минимум 5 циклов и час наблюдений на каждый из двух интервалов.';stats.append(rec);
+ const button=document.createElement('button');button.textContent='Экспорт телеметрии CSV';button.type='button';button.onclick=()=>{const keys=['t','p','w','ac','remaining','sleep','low','critical','draw'];const csv=[keys.join(','),...telemetry.map(row=>keys.map(k=>k==='t'?new Date(row.t).toISOString():row[k]??'').join(','))].join('\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ppm-telemetry.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};stats.append(button);
 }
 function renderBatteryHealth(root,status){
  const b=status.battery_info||{},panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
@@ -463,6 +488,7 @@ function renderTelemetry(root,status){
   panel.append(svg);
  }
  renderSleepAnalytics(root);
+ renderExtraAnalytics(root);
  if(!status.ac_online&&last){const summary=document.createElement('p');summary.className='settings-hint';summary.textContent='Средняя мощность разряда: '+(Number.isFinite(last.draw)?last.draw.toFixed(2)+' Вт':'—')+' · До экономного порога: '+fmt(last.low)+' · До критического порога: '+fmt(last.critical);root.append(summary)}
 
 }
