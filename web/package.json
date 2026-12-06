@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "description": "On-demand router DNS automation",
   "dependencies": {
-    "playwright": "^1.58.0"
+    "playwright": "^1.58.0", "uplot": "1.6.32"
   }
 }

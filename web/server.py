@@ -160,11 +160,20 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 audit('auth','WARN','Вход через OIDC отклонён')
                 return self.send_json(403,{'error':'OIDC authentication failed'})
-        if self.path in ('/', '/app.js'):
-            filename = 'index.html' if self.path == '/' else 'app.js'
-            data = (ROOT / filename).read_bytes()
+        static = {
+            '/': ('index.html', 'text/html'),
+            '/app.js': ('app.js', 'text/javascript'),
+            '/uplot.js': ('node_modules/uplot/dist/uPlot.iife.min.js', 'text/javascript'),
+            '/uplot.css': ('node_modules/uplot/dist/uPlot.min.css', 'text/css'),
+        }
+        if self.path in static:
+            filename, mime = static[self.path]
+            try:
+                data = (ROOT / filename).read_bytes()
+            except FileNotFoundError:
+                return self.send_json(404, {'error': 'Static asset not found'})
             self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8' if filename.endswith('html') else 'text/javascript; charset=utf-8')
+            self.send_header('Content-Type', mime + '; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'")

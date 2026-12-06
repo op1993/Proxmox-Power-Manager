@@ -283,7 +283,7 @@ function duration(minutes){
   return h? h+' ч '+m+' мин':m+' мин';
 }
 function renderInfo(status){
-  const root=el('status');root.replaceChildren();
+  const root=el('status');destroyCanvasCharts(root);root.replaceChildren();
   const info=status.battery_info||{}, charge=status.charge_control||{};
   const cards=document.createElement('div');cards.className='info-grid';
   function card(label,value,note){
@@ -472,6 +472,7 @@ function renderDisks(){
 let smartHistory = []; let smartctlAvailable = null; let batteryUsage = null;
 function renderSmart() {
  const root = el('storage-smart');
+ destroyCanvasCharts(root);
  root.replaceChildren();
  const add = (parent, tag, value) => {
   const node = document.createElement(tag);
@@ -530,6 +531,8 @@ function renderSmart() {
    add(card, 'p', 'Подробные показатели SMART недоступны');
   }
   if (!points.length) continue;
+  if (renderCanvasChart(card, 'Температура ' + latest.device, points.map(point=>({...point,t:point.t*1000})),
+   [{key:'temperature',label:'Температура',unit:' °C'}])) continue;
   const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   chart.setAttribute('viewBox', '0 0 600 120');
   chart.setAttribute('width', '100%');
@@ -614,6 +617,8 @@ function renderExtraAnalytics(root){
  put('strong',last.toFixed(1)+unit);
  if(key==='cpu_mhz') put('p','Последний замер · '+new Date(points.at(-1).t).toLocaleString('ru-RU'));
  put('p','Мин: '+min.toFixed(1)+unit+' · Среднее: '+avg.toFixed(1)+unit+' · Макс: '+max.toFixed(1)+unit+' · Точек: '+points.length);
+ if(renderCanvasChart(plot,label,healthHistory.filter(point=>key!=='cpu_mhz'||point.t>=points[0].t),
+  [{key,label,unit}],{gap,percent:['cpu','ram','health'].includes(key)}))continue;
  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.setAttribute('role','img');svg.setAttribute('aria-label',label);svg.style.width='100%';
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
  const first=key==='cpu_mhz'?points[0].t:start;
@@ -635,6 +640,15 @@ function renderExtraAnalytics(root){
  const names=[...new Set(coreHistory.map(p=>p.core))].sort((a,b)=>Number(a.slice(3))-Number(b.slice(3)));
  if(!names.length){const p=document.createElement('p');p.textContent='История появится после двух опросов агента.';corePanel.append(p)}
  else {
+ const timestamps = new Map();
+ for (const point of coreHistory) {
+  if (!timestamps.has(point.t)) timestamps.set(point.t,{t:point.t});
+  timestamps.get(point.t)[point.core] = point.usage;
+ }
+ const coreSamples = [...timestamps.values()].sort((a,b)=>a.t-b.t);
+ const coreSeries = names.map((name,i)=>({key:name,label:name.toUpperCase(),unit:'%',
+  color:'hsl('+((i*137.508+210)%360)+' 65% 48%)'}));
+ if (!renderCanvasChart(corePanel,'Загрузка логических процессоров',coreSamples,coreSeries,{gap,percent:true,tall:true})) {
  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.style.width='100%';svg.setAttribute('role','img');svg.setAttribute('aria-label','Загрузка каждого логического CPU');
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
  const px=t=>45+545*(t-start)/(end-start),py=v=>150-1.4*v;
@@ -642,6 +656,7 @@ function renderExtraAnalytics(root){
  const legend=document.createElement('div');legend.style.display='flex';legend.style.flexWrap='wrap';legend.style.gap='12px';
  names.forEach((name,i)=>{const color='hsl('+((i*137.508+210)%360)+' 70% 48%)',rows=coreHistory.filter(p=>p.core===name&&Number.isFinite(p.usage));if(!rows.length)return;let d='',prev=null;for(const p of rows){d+=(prev===null||p.t-prev>gap?'M':'L')+px(p.t)+' '+py(p.usage)+' ';prev=p.t}const group=shape('g',{});shape('path',{d,fill:'none',stroke:color,'stroke-width':2},group);for(const p of rows){const dot=shape('circle',{cx:px(p.t),cy:py(p.usage),r:rows.length>300?1:2.5,fill:color},group);shape('title',{},dot).textContent=name.toUpperCase()+' · '+new Date(p.t).toLocaleString('ru-RU')+' · '+p.usage.toFixed(1)+'%'}const label=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.onchange=()=>{group.style.display=cb.checked?'':'none'};const text=document.createElement('span');text.style.color=color;text.textContent=name.toUpperCase()+' · '+rows.at(-1).usage.toFixed(1)+'%';label.append(cb,text);legend.append(label)});
  corePanel.append(legend,svg);
+ }
  }
  const stats=document.createElement('div');stats.className='chart-panel';root.append(stats);
  const h=document.createElement('h3');h.textContent='Статистика электросети';stats.append(h);
@@ -674,6 +689,125 @@ function renderRecoveryHistory(root){
  for(const r of recoveryHistory){const row=add(table,'tr','');for(const v of [new Date(r.t*1000).toLocaleString('ru-RU'),r.kind==='ct'?'LXC':'VM',r.guest,Number(r.seconds).toFixed(1)+' с',r.success===1?'Запущен':'Ошибка'])add(row,'td',v)}
  add(panel,'small','Последние 500 попыток. Статус запуска не подтверждает доступность приложения внутри гостя.');
 }
+const canvasCharts = new Map();
+const canvasWindows = new Map();
+
+function destroyCanvasCharts(root) {
+ for (const chart of canvasCharts.get(root) || []) {
+  chart.observer.disconnect();
+  chart.plot.destroy();
+ }
+ canvasCharts.delete(root);
+}
+
+function renderCanvasChart(panel, label, rows, series, options = {}) {
+ if (typeof window.uPlot !== 'function' || !rows.length) return false;
+ const root = panel.closest('#status, #storage-smart');
+ if (!root) return false;
+ const rangeKey = el('telemetry-range').value + ':' + label;
+ const style = getComputedStyle(panel);
+ const color = name => style.getPropertyValue(name).trim();
+ const mount = document.createElement('div');
+ mount.className = 'canvas-chart';
+ const reading = document.createElement('p');
+ reading.className = 'chart-reading';
+ reading.textContent = 'Выделите участок мышью для приближения.';
+ const reset = document.createElement('button');
+ reset.type = 'button';
+ reset.textContent = 'Сбросить масштаб';
+ const controls = document.createElement('div');
+ controls.className = 'chart-controls';
+ const pan = document.createElement('input');
+ pan.type = 'range'; pan.min = '0'; pan.max = '1000'; pan.disabled = true;
+ pan.setAttribute('aria-label','Положение окна графика «' + label + '»');
+ controls.append(reset, pan);
+ panel.append(controls, mount, reading);
+
+ const samples = [];
+ for (const row of rows) {
+  const previous = samples.at(-1);
+  if (previous && options.gap && row.t - previous.t > options.gap) {
+   samples.push({t:(previous.t + row.t) / 2});
+  }
+  samples.push(row);
+ }
+ const data = [samples.map(sample => sample.t / 1000),
+  ...series.map(item => samples.map(sample => Number.isFinite(sample[item.key]) ? sample[item.key] : null))];
+ const first = data[0][0], last = data[0].at(-1);
+ const domain = {min:first - (first === last ? 30 : 0), max:last + (first === last ? 30 : 0)};
+ const saved = canvasWindows.get(rangeKey);
+ const fixed = (unit, side = 3, scale = 'y') => ({
+  scale, side, stroke:color('--muted'), grid:{stroke:color('--border')},
+  values:(_plot, values) => values.map(value => Number(value.toFixed(1)) + unit)
+ });
+ const chartHeight = () => Math.max(200, Math.min(options.tall ? 360 : 270, Math.floor(mount.clientWidth * 0.5)));
+ const settings = {
+  width:Math.max(1,mount.clientWidth), height:chartHeight(),
+  legend:{show:series.length > 1},
+  cursor:{drag:{x:true,y:false}, points:{size:7}},
+  scales:{x:{time:true}, y:options.percent ? {range:[0,100]} : {auto:true},
+          ...(options.secondary ? {cpu:{auto:true}} : {})},
+  axes:[{stroke:color('--muted'),grid:{stroke:color('--border')}},
+        fixed(series[0].unit), ...(options.secondary ? [fixed(' МГц',1,'cpu')] : [])],
+  series:[{}, ...series.map(item => ({label:item.label,stroke:item.color || color('--accent'),
+   scale:item.scale || 'y',width:2,dash:item.dash,points:{show:rows.length<=25,size:5},
+   value:(_plot,value) => value == null ? '—' : Number(value.toFixed(2)) + item.unit}))],
+  hooks:{
+   setCursor:[plot => {
+    const sample = samples[plot.cursor.idx];
+    if (!sample) return;
+    const values = series.filter((item,index) => plot.series[index+1].show && Number.isFinite(sample[item.key]))
+     .map(item => item.label + ' ' + sample[item.key].toLocaleString('ru-RU',{maximumFractionDigits:2}) + item.unit);
+    reading.textContent = [new Date(sample.t).toLocaleString('ru-RU'), ...values, sample.cpu_mode].filter(Boolean).join(' · ');
+   }],
+   setScale:[(plot, key) => {
+    if (key !== 'x') return;
+    const {min,max} = plot.scales.x;
+    const remaining = domain.max - domain.min - (max - min);
+    reset.disabled = remaining <= 0;
+    pan.disabled = reset.disabled;
+    pan.value = String(pan.disabled ? 0 : Math.round(1000 * (min - domain.min) / remaining));
+    if (reset.disabled) canvasWindows.delete(rangeKey);
+    else if (Number.isFinite(min) && Number.isFinite(max)) canvasWindows.set(rangeKey,{min,max});
+   }]
+  }
+ };
+ try {
+  const plot = new window.uPlot(settings, data, mount);
+  plot.setScale('x', saved && saved.min < domain.max && saved.max > domain.min ? saved : domain);
+  reset.onclick = () => plot.setScale('x', domain);
+  const setWindow = (min, span) => {
+   const start = Math.max(domain.min, Math.min(domain.max - span, min));
+   plot.setScale('x',{min:start,max:start+span});
+  };
+  pan.oninput = () => {
+   const span = plot.scales.x.max - plot.scales.x.min;
+   setWindow(domain.min + (domain.max - domain.min - span) * Number(pan.value) / 1000, span);
+  };
+  plot.over.addEventListener('wheel', event => {
+   if (!event.shiftKey || !event.deltaY) return;
+   event.preventDefault();
+   const bounds = plot.over.getBoundingClientRect();
+   const fraction = Math.max(0,Math.min(1,(event.clientX - bounds.left) / Math.max(1,bounds.width)));
+   const {min,max} = plot.scales.x;
+   const full = domain.max - domain.min;
+   const span = Math.min(full,Math.max(full/16,(max-min)*(event.deltaY<0?0.8:1.25)));
+   setWindow(min + fraction * (max-min-span),span);
+  },{passive:false});
+  const observer = new ResizeObserver(() => {
+   if (mount.clientWidth > 0) plot.setSize({width:mount.clientWidth,height:chartHeight()});
+  });
+  observer.observe(mount);
+  if (!canvasCharts.has(root)) canvasCharts.set(root, []);
+  canvasCharts.get(root).push({observer,plot});
+  return true;
+ } catch (error) {
+  controls.remove();mount.remove();reading.remove();
+  console.warn('Chart unavailable', error);
+  return false;
+ }
+}
+
 const chartWindows = new Map();
 
 function enableChartControls(root) {
@@ -943,6 +1077,10 @@ function renderTelemetry(root,status){
   const caption=document.createElement('p');caption.className='settings-hint';caption.textContent=(key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период')+' · Точек: '+telemetry.filter(x=>Number.isFinite(x[key])).length+' / '+telemetry.length+(range===1?'':' (агрегировано)');panel.append(caption);
   const data=telemetry.filter(x=>Number.isFinite(x[key]));
   if(!data.length){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Нет измерений за выбранный период';panel.append(p);continue}
+  const series = [{key,label:title,unit}];
+  const frequency = key==='w' && telemetry.some(point=>Number.isFinite(point.cpu_mhz));
+  if(frequency) series.push({key:'cpu_mhz',label:'CPU',unit:' МГц',scale:'cpu',color:'#d68135',dash:[5,4]});
+  if(renderCanvasChart(panel,title,telemetry,series,{gap,percent:key==='p',secondary:frequency,tall:true}))continue;
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 220');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
   const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
   const max=key==='p'?100:Math.max(1,...data.map(x=>x[key])),min=Math.min(0,...data.map(x=>x[key])),span=Math.max(1,max-min);
