@@ -58,6 +58,8 @@ install_host_agent() {
   if [[ ! -f /etc/proxmox-power-manager/config.json ]]; then
     install -m 0600 "$ROOT/config/config.example.json" /etc/proxmox-power-manager/config.json
   fi
+  install -d -m 0755 /etc/systemd/journald@ppm.conf.d
+  printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\nRuntimeMaxUse=50M\nSystemMaxFileSize=5M\nRuntimeMaxFileSize=5M\nMaxRetentionSec=30day\nMaxFileSec=1day\n' > /etc/systemd/journald@ppm.conf.d/90-ppm-retention.conf
   install -m 0644 "$ROOT/systemd/proxmox-power-manager.service" /etc/systemd/system/proxmox-power-manager.service
   systemctl daemon-reload
   systemctl enable proxmox-power-manager.service
