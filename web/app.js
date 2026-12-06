@@ -422,17 +422,26 @@ function renderSleepAnalytics(root){
 function renderExtraAnalytics(root){
  const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
  const add=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;panel.append(n);return n};
- add('h3','История состояния оборудования');
- const ns='http://www.w3.org/2000/svg';
- for(const [key,label,unit] of [['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['temperature','Температура CPU / ACPI',' °C'],['ram','Использование RAM','%'],['load1','Load average (1 мин)','']]){
- const points=healthHistory.filter(p=>Number.isFinite(p[key]));add('h4',label);
- if(!points.length){add('p','Нет данных');continue}
- const values=points.map(p=>p[key]),min=Math.min(...values),max=Math.max(...values),last=values.at(-1);
- add('p','Последнее: '+last.toFixed(1)+unit+' · Мин: '+min.toFixed(1)+unit+' · Макс: '+max.toFixed(1)+unit);
- const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 800 100');svg.style.width='100%';const start=points[0].t,end=points.at(-1).t;
- const line=document.createElementNS(ns,'path');let d='',prev=null;const gap=({1:60,7:600,30:3600}[Number(el('telemetry-range').value)]||60)*3000;
- for(const p of points){d+=(prev===null||p.t-prev>gap?'M':'L')+(10+780*(p.t-start)/Math.max(1,end-start))+' '+(90-80*(p[key]-min)/Math.max(0.01,max-min))+' ';prev=p.t}
- line.setAttribute('d',d);line.setAttribute('fill','none');line.setAttribute('stroke','#26966b');line.setAttribute('stroke-width','2');svg.append(line);panel.append(svg);
+ add('h3','Мониторинг оборудования');
+ const ns='http://www.w3.org/2000/svg',grid=document.createElement('div');grid.className='telemetry-grid';panel.append(grid);
+ const range=Number(el('telemetry-range').value),gap=({1:60,7:600,30:3600}[range]||60)*3000;
+ const start=healthHistory[0]?.t||Date.now(),end=Math.max(start+1,healthHistory.at(-1)?.t||start);
+ for(const [key,label,unit] of [['temperature','Температура CPU / ACPI',' °C'],['cpu','Загрузка CPU','%'],['ram','Использование RAM','%'],['fan','Вентилятор (макс. RPM)',' RPM'],['health','Здоровье батареи','%'],['full','Ёмкость',' Вт·ч'],['load1','Load average (1 мин)','']]){
+ const card=document.createElement('div');card.className='chart-panel';grid.append(card);
+ const put=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;card.append(n);return n};
+ const points=healthHistory.filter(p=>Number.isFinite(p[key]));put('h3',label);
+ if(!points.length){put('p',key==='fan'?'Датчик оборотов недоступен или история ещё не накоплена':'Нет данных');continue}
+ const values=points.map(p=>p[key]),min=Math.min(...values),max=Math.max(...values),last=values.at(-1),avg=values.reduce((a,b)=>a+b,0)/values.length;
+ put('strong',last.toFixed(1)+unit);put('p','Мин: '+min.toFixed(1)+unit+' · Среднее: '+avg.toFixed(1)+unit+' · Макс: '+max.toFixed(1)+unit+' · Точек: '+points.length);
+ const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.setAttribute('role','img');svg.setAttribute('aria-label',label);svg.style.width='100%';
+ const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
+ const lo=Math.min(0,min),hi=['cpu','ram','health'].includes(key)?Math.max(100,max):Math.max(1,max),px=t=>55+535*(t-start)/(end-start),py=v=>150-140*(v-lo)/(hi-lo);
+ for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=py(v);shape('line',{x1:55,x2:590,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Number(v.toFixed(1))+unit}
+ for(let i=0;i<=4;i++){const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+ let d='',prev=null;for(const p of healthHistory){if(!Number.isFinite(p[key])){prev=null;continue}d+=(prev===null||p.t-prev>gap?'M':'L')+px(p.t)+' '+py(p[key])+' ';prev=p.t}
+ shape('path',{d,fill:'none',stroke:'var(--accent)','stroke-width':2});
+ for(const p of points){const dot=shape('circle',{cx:px(p.t),cy:py(p[key]),r:points.length>300?1.5:3,fill:'var(--accent)'});shape('title',{},dot).textContent=new Date(p.t).toLocaleString('ru-RU')+' · '+p[key].toFixed(1)+unit}
+ card.append(svg);
  }
  const stats=document.createElement('div');stats.className='chart-panel';root.append(stats);
  const h=document.createElement('h3');h.textContent='Статистика электросети';stats.append(h);
