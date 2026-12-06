@@ -463,7 +463,7 @@ function renderDisks(){
   card.append(name,detail,state);root.append(card);
  }
 }
-let smartHistory = []; let batteryUsage = null;
+let smartHistory = []; let smartctlAvailable = null; let batteryUsage = null;
 function renderSmart() {
  const root = el('storage-smart');
  root.replaceChildren();
@@ -474,8 +474,11 @@ function renderSmart() {
   return node;
  };
  add(root, 'h3', 'Диагностика SMART');
+ if (smartctlAvailable === false) {
+  add(root, 'p', 'На хосте Proxmox не найден smartctl. Для сбора SMART установите пакет smartmontools.');
+ }
  if (telemetryError || !smartHistory.length) {
-  add(root, 'p', telemetryError ? 'История SMART недоступна' : 'Нет данных SMART за выбранный период');
+  add(root, 'p', telemetryError ? 'История SMART недоступна' : 'Нет данных SMART за выбранный период. PPM опрашивает диски от сети и пропускает HDD в режиме ожидания.');
   return;
  }
  const disks = new Map();
@@ -522,7 +525,7 @@ function renderSmart() {
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 let healthHistory=[],coreHistory=[],recoveryHistory=[];
