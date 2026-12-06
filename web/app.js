@@ -345,6 +345,7 @@ function renderInfo(status){
   if(vms.length)guestRow('Виртуальные машины',vms);
   if(status.saved_state)statusRow('Восстановление гостей','Ожидается',null);
   root.append(details);
+  enableChartControls(root);
 }
 let logLimit=100;
 function renderHistory(data){
@@ -551,6 +552,7 @@ function renderSmart() {
   }
   card.append(chart);
  }
+ enableChartControls(root);
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
 async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];smartctlAvailable=result.smartctl_available??null;batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];smartctlAvailable=null;batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
@@ -712,6 +714,125 @@ function renderRecoveryHistory(root){
  for(const r of recoveryHistory){const row=add(table,'tr','');for(const v of [new Date(r.t*1000).toLocaleString('ru-RU'),r.kind==='ct'?'LXC':'VM',r.guest,Number(r.seconds).toFixed(1)+' с',r.success===1?'Запущен':'Ошибка'])add(row,'td',v)}
  add(panel,'small','Последние 500 попыток. Статус запуска не подтверждает доступность приложения внутри гостя.');
 }
+const chartWindows = new Map();
+
+function enableChartControls(root) {
+ const range = el('telemetry-range').value;
+ for (const svg of root.querySelectorAll('svg[viewBox]')) {
+  if (svg.closest('.cpu-frequency-chart .chart-controls') || svg.closest('.cpu-frequency-chart')?.querySelector('.chart-controls')) continue;
+  const [left, top, width, height] = svg.getAttribute('viewBox').split(/\s+/).map(Number);
+  const label = svg.getAttribute('aria-label');
+  const key = range + ':' + label;
+  const saved = chartWindows.get(key);
+  let zoom = saved?.zoom ?? 1;
+  let offset = saved?.offset ?? 0;
+
+  const controls = document.createElement('div');
+  controls.className = 'chart-controls';
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', 'Масштаб графика «' + label + '»');
+  const pan = document.createElement('input');
+  pan.type = 'range';
+  pan.min = '0';
+  pan.max = '1000';
+  pan.setAttribute('aria-label', 'Положение окна графика «' + label + '»');
+  const buttons = [];
+  for (const [text, scale] of [['Приблизить', 2], ['Отдалить', 0.5], ['Сбросить', null]]) {
+   const button = document.createElement('button');
+   button.type = 'button';
+   button.textContent = text;
+   button.onclick = () => {
+    const center = offset + 0.5 / zoom;
+    zoom = scale === null ? 1 : Math.max(1, Math.min(16, zoom * scale));
+    offset = Math.max(0, Math.min(1 - 1 / zoom, center - 0.5 / zoom));
+    update();
+   };
+   controls.append(button);
+   buttons.push(button);
+  }
+  controls.append(pan);
+  svg.before(controls);
+  svg.style.aspectRatio = width + ' / ' + height;
+  svg.setAttribute('preserveAspectRatio', 'none');
+  pan.oninput = () => {
+   offset = Number(pan.value) / 1000 * (1 - 1 / zoom);
+   update();
+  };
+  function update() {
+   svg.setAttribute('viewBox', [left + width * offset, top, width / zoom, height].join(' '));
+   pan.value = String(zoom === 1 ? 0 : Math.round(1000 * offset / (1 - 1 / zoom)));
+   pan.disabled = buttons[1].disabled = buttons[2].disabled = zoom === 1;
+   buttons[0].disabled = zoom === 16;
+   if (zoom === 1) chartWindows.delete(key);
+   else chartWindows.set(key, {zoom, offset});
+  }
+  update();
+  if (!svg.hasAttribute('tabindex')) enableChartTitles(svg);
+ }
+}
+
+function enableChartTitles(svg) {
+ const items = Array.from(svg.querySelectorAll('circle > title, rect > title'), title => {
+  const element = title.parentElement;
+  const circle = element.localName === 'circle';
+  const x = Number(element.getAttribute(circle ? 'cx' : 'x'));
+  return {element, x, end: circle ? x : x + Number(element.getAttribute('width')),
+          y: circle ? Number(element.getAttribute('cy')) : null, text: title.textContent};
+ }).sort((a, b) => a.x - b.x);
+ if (!items.length) return;
+ const reading = document.createElement('p');
+ reading.className = 'chart-reading';
+ const hint = 'Наведите курсор, коснитесь графика или используйте стрелки.';
+ reading.textContent = hint;
+ svg.after(reading);
+ svg.setAttribute('tabindex', '0');
+ svg.setAttribute('aria-label', svg.getAttribute('aria-label') + '. ' + hint);
+ let selected = null;
+ function show(item) {
+  selected?.element.classList.remove('chart-highlight');
+  selected = item;
+  selected?.element.classList.add('chart-highlight');
+  reading.textContent = selected?.text || hint;
+ }
+ function visibleItems() {
+  const view = svg.viewBox.baseVal;
+  return items.filter(item => item.end >= view.x && item.x <= view.x + view.width
+   && getComputedStyle(item.element).display !== 'none'
+   && !item.element.closest('g[style*="display: none"]'));
+ }
+ function inspect(event) {
+  const matrix = svg.getScreenCTM();
+  if (!matrix) return;
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+  let best = null;
+  let distance = Infinity;
+  for (const item of visibleItems()) {
+   const x = Math.max(item.x, Math.min(item.end, point.x));
+   const score = Math.hypot((x - point.x) * matrix.a, item.y === null ? 0 : (item.y - point.y) * matrix.d);
+   if (score < distance) {
+    best = item;
+    distance = score;
+   }
+  }
+  show(best);
+ }
+ svg.addEventListener('pointermove', inspect);
+ svg.addEventListener('pointerdown', inspect);
+ svg.addEventListener('pointerleave', event => {
+  if (event.pointerType !== 'touch' && document.activeElement !== svg) show(null);
+ });
+ svg.addEventListener('blur', () => show(null));
+ svg.addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const visible = visibleItems();
+  if (!visible.length) return;
+  const current = visible.indexOf(selected);
+  const next = {ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: visible.length - 1}[event.key];
+  show(visible[Math.max(0, Math.min(visible.length - 1, next))]);
+  event.preventDefault();
+ });
+}
+
 function addChartInspection(panel, svg, points, label, x, y, value, top, bottom) {
  const ns = svg.namespaceURI;
  const cursor = document.createElementNS(ns, 'line');
