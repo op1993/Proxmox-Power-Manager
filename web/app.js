@@ -55,7 +55,7 @@ function renderTelegramSettings(config){
  const heading=document.createElement('summary');heading.textContent='Telegram уведомления';section.append(heading);
  const hint=document.createElement('p');hint.className='settings-hint';hint.textContent='Создайте бота через @BotFather и узнайте Chat ID. Сообщения отправляются с хоста Proxmox при наличии интернета.';section.append(hint);
  const inputs={};
- for(const [key,label,type] of [['bot_token','Bot Token','password'],['chat_id','Chat ID','text'],['enabled','Включить уведомления','checkbox'],['ac_lost','Потеря питания','checkbox'],['ac_restored','Восстановление питания','checkbox'],['dns','Переключение DNS','checkbox'],['sleep','Сервер уходит в сон','checkbox'],['wake','Сервер проснулся','checkbox'],['fully_restored','Сервер полностью восстановлен','checkbox']]){
+ for(const [key,label,type] of [['bot_token','Bot Token','password'],['chat_id','Chat ID','text'],['enabled','Включить уведомления','checkbox'],['ac_lost','Потеря питания','checkbox'],['ac_restored','Восстановление питания','checkbox'],['dns','Переключение DNS','checkbox'],['sleep','Сервер уходит в сон','checkbox'],['wake','Сервер проснулся','checkbox'],['fully_restored','Сервер полностью восстановлен','checkbox'],['weekly_report','Еженедельный отчёт','checkbox']]){
    const row=document.createElement('label');row.textContent=label;
    const inp=document.createElement('input');inp.type=type;
    if(type==='checkbox')inp.checked=config[key]===true;
@@ -418,7 +418,7 @@ function renderDisks(){
   card.append(name,detail,state);root.append(card);
  }
 }
-let smartHistory = [];
+let smartHistory = []; let batteryUsage = null;
 function renderSmart() {
  const root = el('storage-smart');
  root.replaceChildren();
@@ -477,7 +477,7 @@ function renderSmart() {
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[],recoveryHistory=[];smartHistory=[];telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[],recoveryHistory=[];smartHistory=[];batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
 function renderGridTimeline(root,range){
@@ -622,6 +622,11 @@ function renderTelemetry(root,status){
   for(const point of data){const dot=add('circle',{cx:px(point.t),cy:py(point[key]),r:data.length>300?1.5:3,fill:'var(--accent)',stroke:'var(--surface)','stroke-width':0.5});add('title',{},dot).textContent=new Date(point.t).toLocaleString('ru-RU')+' · '+(key==='sleep'||key==='remaining'?fmt(point[key]):point[key].toFixed(1)+unit)}
   panel.append(svg);
  }
+ const usage = document.createElement('p');
+ const formatWh = value => Number.isFinite(value) ? value.toFixed(2) + ' Вт·ч' : 'нет данных';
+ usage.textContent = 'Расход при работе от батареи: ' + formatWh(batteryUsage?.awake_wh)
+  + ' · Потери во сне: ' + formatWh(batteryUsage?.asleep_wh);
+ root.append(usage);
  renderSleepAnalytics(root);
  renderExtraAnalytics(root);
  renderRecoveryHistory(root);

@@ -10,7 +10,8 @@ from urllib.request import Request, urlopen
 LOG = logging.getLogger('ppm.telegram')
 CONFIG = Path('/etc/proxmox-power-manager/telegram.json')
 DEFAULT = {'enabled': False, 'ac_lost': True, 'ac_restored': True,
-           'dns': True, 'sleep': True, 'wake': True, 'fully_restored': True}
+           'dns': True, 'sleep': True, 'wake': True, 'fully_restored': True, 'weekly_report': False}
+_next_report_attempt = 0
 
 def _read():
     try:
@@ -75,3 +76,43 @@ def send(message, kind=None, force=False):
         # Never include exception details: request URL contains the bot token.
         LOG.warning('Telegram delivery failed (%s)',type(exc).__name__)
         return False
+
+
+def weekly_report():
+    """Send one report per local calendar week, retrying failed delivery hourly."""
+    from contextlib import closing
+    from datetime import date, timedelta
+    import time
+    from power_manager import TELEMETRY, battery_usage, telemetry_db
+
+    global _next_report_attempt
+    now = time.monotonic()
+    if now < _next_report_attempt:
+        return
+    _next_report_attempt = now + 3600
+    config = _read()
+    if not config.get('enabled') or not config.get('weekly_report'):
+        return
+    today = date.today()
+    monday = today - timedelta(days=today.weekday())
+    stamp = monday.isoformat()
+    marker = TELEMETRY.with_name('telegram-week.txt')
+    if marker.exists() and marker.read_text().strip() >= stamp:
+        return
+    with closing(telemetry_db()) as db:
+        usage = battery_usage(db, int(time.time()) - 7 * 86400)
+        attempts, successes = db.execute(
+            'SELECT COUNT(*), COALESCE(SUM(success), 0) FROM recovery WHERE t >= ?',
+            (int(time.time()) - 7 * 86400,)).fetchone()
+    def wh(value):
+        return 'нет данных' if value is None else f'{value:.2f} Вт·ч'
+    report = '\n'.join((
+        'Proxmox Power Manager · отчёт за последние 7 дней',
+        f'Расход при работе от батареи: {wh(usage["awake_wh"])}',
+        f'Потери энергии во сне: {wh(usage["asleep_wh"])}',
+        f'Успешные запуски LXC и VM: {successes} из {attempts}',
+    ))
+    if send(report, 'weekly_report'):
+        temporary = marker.with_suffix('.tmp')
+        temporary.write_text(stamp + '\n', encoding='ascii')
+        os.replace(temporary, marker)

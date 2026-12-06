@@ -530,6 +530,34 @@ def record_telemetry(st, cfg):
         for table in ('samples','estimates','sleep_cycles','health','recovery','hardware','cpu_cores','battery_temperature','smart_history'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
+def battery_usage(db, since):
+    """Integrate observed battery power and measured losses during offline sleep."""
+    from math import isfinite
+    rows = db.execute('SELECT t, ac, w FROM samples WHERE t >= ? ORDER BY t', (since,)).fetchall()
+    sleep = db.execute('SELECT t, wake, before_wh, after_wh, ac FROM sleep_cycles WHERE wake >= ? ORDER BY t', (since,)).fetchall()
+    awake_wh = asleep_wh = 0.0
+    awake_seconds = asleep_seconds = 0
+    sleep_index = 0
+    for (start, ac, watts), (end, next_ac, next_watts) in zip(rows, rows[1:]):
+        while sleep_index < len(sleep) and sleep[sleep_index][1] <= start:
+            sleep_index += 1
+        if sleep_index < len(sleep) and sleep[sleep_index][0] < end:
+            continue
+        seconds = end - start
+        if ac == next_ac == 0 and 0 < seconds <= 180 and all(
+                value is not None and isfinite(value) and value >= 0 for value in (watts, next_watts)):
+            awake_wh += (watts + next_watts) * seconds / 7200
+            awake_seconds += seconds
+    for start, wake, before, after, ac in sleep:
+        if start >= since and wake > start and ac == 0 and before is not None and after is not None and 0 <= after <= before:
+            asleep_wh += before - after
+            asleep_seconds += wake - start
+    return {'awake_wh': awake_wh if awake_seconds else None,
+            'asleep_wh': asleep_wh if asleep_seconds else None,
+            'awake_seconds': awake_seconds, 'asleep_seconds': asleep_seconds}
+
+
+
 def read_telemetry(days):
     from contextlib import closing
     if type(days) is not int or days not in (1,7,30):
@@ -538,6 +566,7 @@ def read_telemetry(days):
     with closing(telemetry_db()) as db:
         rows = db.execute('SELECT MAX(s.t), AVG(s.p), AVG(s.w), MIN(s.ac), CASE WHEN MAX(s.ac)=0 THEN AVG(e.remaining) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.sleep) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.low) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.critical) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.draw) END FROM samples s LEFT JOIN estimates e ON e.t=s.t WHERE s.t >= ? GROUP BY s.t / ? ORDER BY MAX(s.t)', (int(time.time())-days*86400,bucket)).fetchall()
         power_rows = db.execute('SELECT t, ac FROM samples WHERE t >= ? ORDER BY t', (int(time.time())-days*86400,)).fetchall()
+        usage = battery_usage(db, int(time.time())-days*86400)
     intervals = []
     for (t, ac), (next_t, next_ac) in zip(power_rows, power_rows[1:]):
         # Do not infer grid state across sleep, missing samples or transitions.
@@ -552,7 +581,7 @@ def read_telemetry(days):
         recovery = [dict(zip(('t','kind','guest','seconds','success'),row)) for row in db.execute('SELECT t,kind,guest,seconds,success FROM recovery WHERE t>=? ORDER BY t DESC LIMIT 500',(int(time.time())-days*86400,))]
         health = [dict(zip(('t','health','full','temperature','ram','load1','cpu','fan','battery_temp'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(h.t),AVG(h.health),AVG(h.full),AVG(h.temperature),AVG(h.ram),AVG(h.load1),AVG(x.cpu),AVG(x.fan),AVG(b.temperature) FROM health h LEFT JOIN hardware x ON x.t=h.t LEFT JOIN battery_temperature b ON b.t=h.t WHERE h.t>=? GROUP BY h.t / ? ORDER BY MAX(h.t)',(int(time.time())-days*86400,bucket))]
         cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
-    return {'smart': smart, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+    return {'battery_usage': usage, 'smart': smart, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
@@ -575,7 +604,13 @@ def cycle(cfg, dry_run=False):
         router_ready = __import__('router_dns_sync').sync(st['ac_online'])
     log.info('AC=%s battery=%s%% enabled=%s',st['ac_online'],st['battery_percent'],cfg['enabled'])
     if st['ac_online']:
-        if not dry_run: restore_guests(cfg)
+        if not dry_run:
+            restore_guests(cfg)
+            try:
+                from telegram_notify import weekly_report
+                weekly_report()
+            except Exception:
+                log.warning('Weekly report unavailable', exc_info=True)
         return
     if not cfg['enabled']:
         if st['saved_state'] is not None:
