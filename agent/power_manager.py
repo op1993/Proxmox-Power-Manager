@@ -433,6 +433,34 @@ def host_metrics():
             'ram_percent':100*(1-mem['MemAvailable']/mem['MemTotal']) if mem.get('MemTotal') and 'MemAvailable' in mem else None,
             'load1':os.getloadavg()[0]}
 
+_smart_last = 0
+
+def collect_smart():
+    """Read SMART without waking sleeping rotational drives."""
+    global _smart_last
+    now=int(time.time())
+    if now-_smart_last<3600 or not shutil.which('smartctl'):
+        return
+    _smart_last=now
+    from contextlib import closing
+    devices=json.loads(run('lsblk','-J','-o','PATH,TYPE,ROTA').stdout)
+    with closing(telemetry_db()) as db, db:
+        for disk in devices.get('blockdevices',[]):
+            if disk.get('type')!='disk': continue
+            device=disk['path']
+            try:
+                args=['smartctl','-j','-a']
+                if disk.get('rota'): args+=['-n','standby']
+                result=run(*args,device,timeout=15,check=False)
+                data=json.loads(result.stdout)
+                if result.returncode & 7: continue
+                identity=data.get('serial_number') or device
+                health=data.get('smart_status',{}).get('passed')
+                temp=data.get('temperature',{}).get('current')
+                db.execute('INSERT OR REPLACE INTO smart_history VALUES (?,?,?,?,?,?)',(now,identity,device,None if health is None else int(health),temp,json.dumps(data)))
+            except (OSError,ValueError,subprocess.SubprocessError):
+                log.warning('SMART unavailable for %s',device)
+
 def telemetry_db():
     import sqlite3
     TELEMETRY.parent.mkdir(parents=True, exist_ok=True)
@@ -447,6 +475,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS hardware (t INTEGER PRIMARY KEY, cpu REAL, fan REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS cpu_cores (t INTEGER, core TEXT, usage REAL, PRIMARY KEY(t,core))')
     db.execute('CREATE TABLE IF NOT EXISTS battery_temperature (t INTEGER PRIMARY KEY, temperature REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS smart_history (t INTEGER, identity TEXT, device TEXT, passed INTEGER, temperature REAL, details TEXT, PRIMARY KEY(t,identity))')
     return db
 
 def record_telemetry(st, cfg):
@@ -483,7 +512,7 @@ def record_telemetry(st, cfg):
                     if cfg['enabled'] and p>0:
                         sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
         db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
-        for table in ('samples','estimates','sleep_cycles','health','recovery','hardware','cpu_cores','battery_temperature'):
+        for table in ('samples','estimates','sleep_cycles','health','recovery','hardware','cpu_cores','battery_temperature','smart_history'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def read_telemetry(days):
@@ -503,11 +532,12 @@ def read_telemetry(days):
         else:
             intervals.append([t*1000,next_t*1000,state])
     with closing(telemetry_db()) as db:
+        smart = [dict(zip(('t','identity','device','passed','temperature'),row)) for row in db.execute('SELECT t,identity,device,passed,temperature FROM smart_history WHERE t>=? ORDER BY t DESC',(int(time.time())-days*86400,))]
         cores = [dict(zip(('t','core','usage'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(t),core,AVG(usage) FROM cpu_cores WHERE t>=? GROUP BY t / ?,core ORDER BY MAX(t),core',(int(time.time())-days*86400,bucket))]
         recovery = [dict(zip(('t','kind','guest','seconds','success'),row)) for row in db.execute('SELECT t,kind,guest,seconds,success FROM recovery WHERE t>=? ORDER BY t DESC LIMIT 500',(int(time.time())-days*86400,))]
         health = [dict(zip(('t','health','full','temperature','ram','load1','cpu','fan','battery_temp'),(row[0]*1000,*row[1:]))) for row in db.execute('SELECT MAX(h.t),AVG(h.health),AVG(h.full),AVG(h.temperature),AVG(h.ram),AVG(h.load1),AVG(x.cpu),AVG(x.fan),AVG(b.temperature) FROM health h LEFT JOIN hardware x ON x.t=h.t LEFT JOIN battery_temperature b ON b.t=h.t WHERE h.t>=? GROUP BY h.t / ? ORDER BY MAX(h.t)',(int(time.time())-days*86400,bucket))]
         cycles = [dict(zip(('t','wake','planned','before_p','after_p','before_wh','after_wh','ac','elapsed'), row)) for row in db.execute('SELECT * FROM sleep_cycles WHERE t>=? ORDER BY t', (int(time.time())-days*86400,))]
-    return {'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+    return {'smart': smart, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 def cycle(cfg, dry_run=False):
     if not dry_run:
@@ -522,6 +552,9 @@ def cycle(cfg, dry_run=False):
             observe(st['ac_online'], st['battery_percent'], st['battery_info'].get('status'), st['charge_control'].get('mode'), cfg)
         except (OSError, ValueError) as exc:
             log.warning('Event monitoring unavailable: %s', exc)
+    if not dry_run and st['ac_online'] and not st['saved_state']:
+        try: collect_smart()
+        except Exception: log.warning('SMART collection failed',exc_info=True)
     router_ready = True
     if not dry_run:
         router_ready = __import__('router_dns_sync').sync(st['ac_online'])
