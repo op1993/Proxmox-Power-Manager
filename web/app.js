@@ -809,22 +809,29 @@ function renderCanvasChart(panel, label, rows, series, options = {}) {
  const max = linked && overviewChartDomain ? overviewChartDomain.max : last + (first === last ? 30000 : 0);
  const saved = canvasWindows.get(rangeKey);
  const start = saved?.start ?? 0, end = saved?.end ?? 100;
+ controls.hidden = start === 0 && end === 100;
  const axis = unit => ({
   type:'value', name:unit.trim(), nameTextStyle:{color:muted},
   axisLabel:{color:muted}, splitLine:{lineStyle:{color:border}}
  });
  const primary = axis(series[0].unit);
+ if (options.forecast) primary.scale = true;
  if (options.percent) Object.assign(primary,{min:0,max:100});
  if (options.stateLabels) Object.assign(primary,{min:0,max:2,interval:1,
   axisLabel:{color:muted,formatter:value=>options.stateLabels[value]}});
  const byTime = new Map(rows.map(row => [row.t,row]));
  const formatter = items => {
-  const time = items[0]?.value?.[0];
+  const valid = items.filter(item => Number.isFinite(item.value?.[1]));
+  if (!valid.length) {
+   reading.textContent = 'В этот момент измерений нет.';
+   return '';
+  }
+  const time = valid[0].value[0];
   if (!Number.isFinite(time)) return '';
   const lines = [new Date(time).toLocaleString('ru-RU')];
-  for (const item of items) {
-   const value = item.value?.[1];
-   if (Number.isFinite(value)) lines.push(item.seriesName + ' · '
+  for (const item of valid) {
+   const value = item.value[1];
+   lines.push(item.seriesName + ' · '
     + (options.stateLabels?.[value] ?? value.toLocaleString('ru-RU',{maximumFractionDigits:2}) + series[item.seriesIndex].unit));
   }
   const mode = byTime.get(time)?.cpu_mode;
@@ -846,7 +853,7 @@ function renderCanvasChart(panel, label, rows, series, options = {}) {
   series:series.map(item=>({
    type:item.type||'line',step:item.step,name:item.label,yAxisIndex:item.scale==='cpu'?1:0,
    data:samples.map(sample=>[sample.t,Number.isFinite(sample[item.key])?sample[item.key]:null]),
-   connectNulls:false,showSymbol:rows.length<=25,symbolSize:5,
+   connectNulls:false,showSymbol:rows.filter(row=>Number.isFinite(row[item.key])).length<=25,symbolSize:5,
    itemStyle:{color:item.color||accent},lineStyle:{width:2,type:item.dash?'dashed':'solid'}
   }))
  };
@@ -859,7 +866,8 @@ function renderCanvasChart(panel, label, rows, series, options = {}) {
   reset.onclick = () => plot.dispatchAction({type:'dataZoom',start:0,end:100});
   plot.on('datazoom', () => {
    const zoom = plot.getOption().dataZoom[0];
-   if (zoom.start === 0 && zoom.end === 100) canvasWindows.delete(rangeKey);
+   controls.hidden = zoom.start === 0 && zoom.end === 100;
+   if (controls.hidden) canvasWindows.delete(rangeKey);
    else canvasWindows.set(rangeKey,{start:zoom.start,end:zoom.end});
   });
   const observer = new ResizeObserver(() => {
@@ -1272,6 +1280,7 @@ function renderCpuComparison(root) {
  panel.append(note);root.append(panel);
 }
 
+const openForecasts = new Set();
 function renderTelemetry(root,status){
  latestStatus=status;
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
@@ -1294,14 +1303,47 @@ function renderTelemetry(root,status){
  for(const [key,title,unit] of [['p','Динамика заряда','%'],['w','Мощность аккумулятора',' Вт'],['remaining','До полного разряда',' мин'],['sleep','До автоматического сна',' мин']]){
   const panel=document.createElement('div');panel.className='chart-panel';grid.append(panel);
   const h=document.createElement('h3');h.textContent=title;panel.append(h);
-  const value=document.createElement('strong');value.textContent=key==='p'?(Number.isFinite(percent)?percent+'%':'—'):key==='w'?(Number.isFinite(power)?power+' Вт':'—'):status.ac_online?'Питание от сети':fmt(last?.[key]);panel.append(value);
-  const caption=document.createElement('p');caption.className='settings-hint';caption.textContent=(key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период')+' · Точек: '+telemetry.filter(x=>Number.isFinite(x[key])).length+' / '+telemetry.length+(range===1?'':' (агрегировано)');panel.append(caption);
-  const data=telemetry.filter(x=>Number.isFinite(x[key]));
+  const forecast=key==='remaining'||key==='sleep';
+  const data=telemetry.filter(point=>Number.isFinite(point[key]));
+  if(forecast&&status.ac_online){
+   const label=document.createElement('p');label.className='settings-hint';
+   label.textContent='Прогноз доступен при разряде аккумулятора.';
+   panel.append(label);
+   if(!data.length)continue;
+   const details=document.createElement('details');
+   details.open=openForecasts.has(key);
+   const summary=document.createElement('summary');
+   summary.textContent='История прогноза · '+data.length+' замеров';
+   const history=document.createElement('div');
+   details.append(summary,history);panel.append(details);
+   let drawn=false;
+   const showHistory=()=>{
+    if(!details.isConnected||!details.open||drawn)return;
+    drawn=true;draw(history);
+    if(history.querySelector('svg[viewBox]'))enableChartControls(history);
+   };
+   details.ontoggle=()=>{
+    if(details.open){openForecasts.add(key);showHistory()}
+    else openForecasts.delete(key);
+   };
+   if(details.open)requestAnimationFrame(showHistory);
+   continue;
+  }
+  const value=document.createElement('strong');
+  value.textContent=key==='p'?(Number.isFinite(percent)?percent+'%':'—'):
+   key==='w'?(Number.isFinite(power)?power+' Вт':'—'):fmt(last?.[key]);
+  panel.append(value);
+  const caption=document.createElement('p');caption.className='settings-hint';
+  caption.textContent=(key==='sleep'?'Прогноз до настроенного порога сна, без учёта задержек':'История агента · выбранный период')
+   +' · Замеров: '+data.length+(range===1?'':' (агрегировано)');
+  panel.append(caption);
   if(!data.length){const p=document.createElement('p');p.textContent=telemetryError?'История недоступна: '+telemetryError:'Нет измерений за выбранный период';panel.append(p);continue}
+  draw(panel);
+  function draw(panel){
   const series = [{key,label:title,unit}];
   const frequency = key==='w' && telemetry.some(point=>Number.isFinite(point.cpu_mhz));
   if(frequency) series.push({key:'cpu_mhz',label:'CPU',unit:' МГц',scale:'cpu',color:'#d68135',dash:[5,4]});
-  if(renderCanvasChart(panel,title,telemetry,series,{gap,percent:key==='p',secondary:frequency,tall:true}))continue;
+  if(renderCanvasChart(panel,title,telemetry,series,{gap,percent:key==='p',forecast,secondary:frequency,tall:!forecast}))return;
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 220');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
   const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
   const max=key==='p'?100:Math.max(1,...data.map(x=>x[key])),min=Math.min(0,...data.map(x=>x[key])),span=Math.max(1,max-min);
@@ -1339,6 +1381,7 @@ function renderTelemetry(root,status){
    point => point[key].toLocaleString('ru-RU', {maximumFractionDigits: 2}) + unit
     + (key === 'w' && Number.isFinite(point.cpu_mhz) ? ' · ' + Math.round(point.cpu_mhz) + ' МГц' : '')
     + (key === 'w' && point.cpu_mode ? ' · ' + point.cpu_mode.split(',').join(' / ') : ''), 10, 190);
+  }
  }
  const usage = document.createElement('p');
  const formatWh = value => Number.isFinite(value) ? value.toFixed(2) + ' Вт·ч' : 'нет данных';
