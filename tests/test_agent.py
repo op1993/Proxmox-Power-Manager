@@ -12,6 +12,40 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_dns_before_stop_waits_after_verified_backup(self):
+        import json
+        from types import SimpleNamespace
+        import router_dns_sync as dns
+
+        settings = {'enabled': True, 'switch_timing': 'before_stop',
+                    'normal_primary': '192.168.0.2', 'backup_primary': '1.1.1.1'}
+        applied = []
+
+        def run(args, **kwargs):
+            if args[1] == 'status':
+                return SimpleNamespace(returncode=0, stdout='status: running')
+            if 'python3' in args:
+                return SimpleNamespace(returncode=0, stdout=json.dumps(settings))
+            applied.append(args[-1])
+            return SimpleNamespace(returncode=0, stdout='')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'installation.json'
+            manifest.write_text('{"web_ctid":112}')
+            with patch.object(dns,'MANIFEST',manifest), patch.object(dns,'STATE',root/'dns.json'), \
+                 patch.object(dns.subprocess,'run',side_effect=run), patch.object(dns,'log_event'), \
+                 patch('telegram_notify.send'), patch.object(dns.time,'time',return_value=1000) as now:
+                self.assertTrue(dns.sync(False))
+                self.assertFalse(dns.sync(False,before_stop=True))
+                self.assertEqual(applied,['normal','backup'])
+                now.return_value = 1299
+                self.assertFalse(dns.sync(False,before_stop=True))
+                now.return_value = 1300
+                self.assertTrue(dns.sync(False,before_stop=True))
+                self.assertEqual(applied,['normal','backup'])
+
+
     def test_manual_sleep_test_runs_once_and_records_recovery(self):
         cfg = ppm.validate({})
         with tempfile.TemporaryDirectory() as directory, \

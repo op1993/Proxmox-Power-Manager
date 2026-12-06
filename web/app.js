@@ -77,9 +77,9 @@ function renderTelegramSettings(config){
 function renderRouterSettings(config){
   const root=el('router-settings');root.replaceChildren();
   const section=document.createElement('details');section.className='settings-group';section.open=true;
-  const title=document.createElement('summary');title.textContent='Router DNS Integration';section.append(title);
+  const title=document.createElement('summary');title.textContent='Автоматическое переключение DNS';section.append(title);
   const hint=document.createElement('p');hint.className='settings-hint';
-  hint.textContent='Настройки DHCP DNS TP-Link. При потере питания применяется резервный DNS, при восстановлении — обычный. Перед включением проверьте соединение.';
+  hint.textContent='PPM меняет DNS, который роутер раздаёт через DHCP. Если автоматизация включена, PPM подождёт минимум 5 минут после подтверждения резервного профиля, прежде чем остановить гостей для сна или выключения. Обычный профиль возвращается после восстановления питания и доступности веб-контейнера.';
   section.append(hint);
   const controls={};
   function add(label,key,type='text',placeholder=''){
@@ -96,6 +96,17 @@ function renderRouterSettings(config){
   add('Резервный DNS: основной','backup_primary','text','94.140.14.59');
   add('Резервный DNS: дополнительный','backup_secondary','text','94.140.14.50');
   add('Включить автоматическое переключение DNS','enabled','checkbox');
+  const timingLabel=document.createElement('label');
+  timingLabel.textContent='Когда включать резервный DNS';
+  const timing=document.createElement('select');
+  timing.id='router-switch-timing';
+  for(const [value,text] of [['power_loss','При потере питания'],['before_stop','Перед остановкой гостей']]){
+   const option=document.createElement('option');
+   option.value=value;option.textContent=text;timing.append(option);
+  }
+  timing.value=config.switch_timing||'power_loss';
+  timingLabel.append(timing);section.append(timingLabel);
+  controls.switch_timing=timing;
   const button=document.createElement('button');button.type='button';button.textContent='Сохранить настройки DNS';
   const message=document.createElement('p');message.setAttribute('role','status');message.className='settings-hint';
   button.onclick=async()=>{
@@ -161,6 +172,7 @@ async function renderReleaseSettings() {
 let selectedHdds=[];
 function renderGuestPriorities(cfg, root) {
  const section = document.createElement('fieldset');
+ section.id='settings-guests';section.className='section-target';
  const title = document.createElement('legend');
  title.textContent = 'Приоритеты LXC и VM';
  const hint = document.createElement('p');
@@ -201,7 +213,7 @@ function renderGuestPriorities(cfg, root) {
 function renderSettings(cfg){
   selectedHdds=(cfg.hdd_disks||[]).map(x=>({...x}));
   const root=el('settings');root.replaceChildren();el('storage-settings').replaceChildren();renderDisks();
-  renderGuestPriorities(cfg, root);
+
   const definitions=new Map(fields.map(field=>[field[0],field]));
   function addFields(container,keys){
     for(const key of keys){
@@ -227,7 +239,7 @@ function renderSettings(cfg){
     }
   }
   for(const group of settingsGroups){
-    const details=document.createElement('details');details.className='settings-group';details.open=true;
+    const details=document.createElement('details');details.id='settings-'+(group.toggle||group.keys[0]);details.className='settings-group section-target';details.open=true;
     const summary=document.createElement('summary');summary.textContent=group.title;details.append(summary);
     const hint=document.createElement('p');hint.className='settings-hint';hint.textContent=group.description;details.append(hint);
     if(group.toggle){
@@ -273,6 +285,7 @@ function renderSettings(cfg){
     }
     (group.title==='Жёсткий диск'?el('storage-settings'):root).append(details);
   }
+  renderGuestPriorities(cfg, root);
 }
 const el=id=>document.getElementById(id);
 async function request(path,data){const r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',credentials:'same-origin',headers:data===undefined?{}:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:data===undefined?undefined:JSON.stringify(data)});const j=await r.json();if(!r.ok||j.error)throw Error(j.error||'HTTP '+r.status);return j}
@@ -306,7 +319,7 @@ function renderInfo(status){
   const track=document.createElement('div');track.className='battery-track';
   const fill=document.createElement('div');fill.className='battery-fill';fill.style.width=Math.max(0,Math.min(100,Number(status.battery_percent)||0))+'%';
   track.append(fill);root.append(track);
-  const details=document.createElement('div');details.className='system-status';
+  const details=document.createElement('div');details.className='system-status section-target';details.id='overview-system';
   const heading=document.createElement('h3');heading.textContent='Состояние системы';details.append(heading);
   function statusRow(label,value,active){
     const row=document.createElement('div');row.className='system-status-row';
@@ -406,6 +419,47 @@ el('history-date').value=localHistoryDate();
 el('history-date').addEventListener('change',loadHistory);
 el('history-today').onclick=()=>{el('history-date').value=localHistoryDate();loadHistory()};
 const tabs=['overview','history','settings','network','notifications','security','storage'];
+const sectionLinks = {
+ overview:[['overview-power','Заряд и питание'],['overview-charts','Графики питания'],
+  ['overview-outages','Отключения сети'],['overview-sleep','Сон и восстановление'],
+  ['overview-hardware','Оборудование'],['overview-system','Состояние системы']],
+ settings:[['settings-cpu_power_mode_enabled','Режим процессора'],['settings-charge_control_enabled','Управление зарядом'],
+  ['settings-enabled','Сон и выключение'],['settings-guests','Приоритеты LXC и VM'],['release-settings','Обновление PPM']],
+ network:[['router-settings','Переключение DNS']],
+ storage:[['storage-smart','Диагностика SMART'],['settings-hdd_spindown_enabled','Остановка HDD']]
+};
+function showPanelSections(tab) {
+ const menu=el('panel-subnav');
+ menu.replaceChildren();
+ const links=sectionLinks[tab]||[];
+ menu.hidden=!links.length;
+ for(const [id,title] of links){
+  const link=document.createElement('a');
+  link.href='#'+id;
+  link.textContent=title;
+  link.onclick=event=>{
+   event.preventDefault();
+   const section=el(id);
+   if(!section)return;
+   if(section.tagName==='DETAILS')section.open=true;
+   for(const peer of menu.querySelectorAll('[aria-current]'))peer.removeAttribute('aria-current');
+   link.setAttribute('aria-current','location');
+   section.scrollIntoView({block:'start'});
+  };
+  menu.append(link);
+ }
+}
+
+function overviewSection(root,id,title){
+ const section=document.createElement('section');
+ section.id=id;section.className='overview-section section-target';
+ const heading=document.createElement('h3');
+ heading.textContent=title;heading.id=id+'-heading';
+ section.setAttribute('aria-labelledby',heading.id);
+ section.append(heading);root.append(section);
+ return section;
+}
+
 function selectTab(name,focus=false){
   if(!tabs.includes(name))return;
   for(const tab of tabs){
@@ -415,6 +469,7 @@ function selectTab(name,focus=false){
     button.tabIndex=active?0:-1;
     el('panel-'+tab).hidden=!active;
   }
+  showPanelSections(name);
   if(focus)el('tab-'+name).focus();
 }
 for(const [i,name] of tabs.entries()){
@@ -1286,16 +1341,14 @@ function renderTelemetry(root,status){
  const percent=status.battery_percent==null?NaN:Number(status.battery_percent);
  const power=status.battery_info?.power_w==null?NaN:Number(status.battery_info.power_w);
 
+ const powerSection=overviewSection(root,'overview-power','Заряд и питание');
  const hero=document.createElement('div');hero.className='battery-hero';
  const gauge=document.createElement('div');gauge.className='battery-gauge';gauge.style.setProperty('--level',(Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0)+'%');gauge.style.setProperty('--gauge-color',percent<=20?'#ef7777':percent<=35?'#d99b40':'var(--green)');
  const number=document.createElement('strong');number.textContent=Number.isFinite(percent)?percent+'%':'—';gauge.append(number);
- const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);root.append(hero);
- renderBatteryHealth(root,status);
- renderOutageReport(root);
- renderOutageHistory(root);
- renderSleepTest(root,status);
- renderGridTimeline(root,Number(el('telemetry-range').value));
- const grid=document.createElement('div');grid.className='telemetry-grid telemetry-grid-primary';root.append(grid);
+ const copy=document.createElement('div');const heading=document.createElement('h3');heading.textContent=status.ac_online?'Питание от электросети':'Питание от аккумулятора';const note=document.createElement('p');note.className='settings-hint';note.textContent=Number.isFinite(power)?'Мощность аккумулятора: '+power+' Вт':'Мощность неизвестна';copy.append(heading,note);hero.append(gauge,copy);powerSection.append(hero);
+ renderBatteryHealth(powerSection,status);
+ const charts=overviewSection(root,'overview-charts','Графики питания');
+ const grid=document.createElement('div');grid.className='telemetry-grid telemetry-grid-primary';charts.append(grid);
  const last=telemetry.at(-1);
  const fmt=v=>Number.isFinite(v)?Math.floor(v/60)+' ч '+Math.round(v%60)+' мин':'—';
  const range=Number(el('telemetry-range').value),gap=({1:60,7:600,30:3600}[range]||60)*3000;
@@ -1389,12 +1442,19 @@ function renderTelemetry(root,status){
  usage.textContent = 'Средняя мощность от батареи в выбранном периоде: ' + (Number.isFinite(averageW) ? averageW.toFixed(2) + ' Вт' : 'нет данных')
   + ' · Расход при работе от батареи: ' + formatWh(batteryUsage?.awake_wh)
   + ' · Потери во сне: ' + formatWh(batteryUsage?.asleep_wh);
- root.append(usage);
- renderCpuComparison(root);
- renderSleepAnalytics(root);
- renderExtraAnalytics(root);
- renderRecoveryHistory(root);
- if(!status.ac_online&&last){const summary=document.createElement('p');summary.className='settings-hint';summary.textContent='Средняя мощность разряда: '+(Number.isFinite(last.draw)?last.draw.toFixed(2)+' Вт':'—')+' · До экономного порога: '+fmt(last.low)+' · До критического порога: '+fmt(last.critical);root.append(summary)}
+ charts.append(usage);
+ renderCpuComparison(charts);
+ const outages=overviewSection(root,'overview-outages','Отключения сети');
+ renderOutageReport(outages);
+ renderOutageHistory(outages);
+ renderGridTimeline(outages,Number(el('telemetry-range').value));
+ const sleep=overviewSection(root,'overview-sleep','Сон и восстановление');
+ renderSleepTest(sleep,status);
+ renderSleepAnalytics(sleep);
+ renderRecoveryHistory(sleep);
+ const hardware=overviewSection(root,'overview-hardware','Оборудование');
+ renderExtraAnalytics(hardware);
+ if(!status.ac_online&&last){const summary=document.createElement('p');summary.className='settings-hint';summary.textContent='Средняя мощность разряда: '+(Number.isFinite(last.draw)?last.draw.toFixed(2)+' Вт':'—')+' · До экономного порога: '+fmt(last.low)+' · До критического порога: '+fmt(last.critical);charts.append(summary)}
 
 }
 el('storage-save').onclick=()=>busy('storage-save',async()=>{
@@ -1403,4 +1463,5 @@ el('storage-save').onclick=()=>busy('storage-save',async()=>{
  if(enabled&&!selectedHdds.length){el('message').textContent='Выберите хотя бы один HDD';return}
  try{const cfg=await request('config');const payload={};for(const [key] of fields)payload[key]=cfg[key];payload.hdd_spindown_enabled=enabled;payload.hdd_disks=selectedHdds;await request('config',payload);el('message').textContent='Настройки HDD сохранены';await refresh()}catch(e){el('message').textContent=e.message}
 });
+showPanelSections('overview');
 checkSession();

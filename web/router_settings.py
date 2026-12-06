@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 CONFIG = Path('/etc/proxmox-power-manager/router.json')
-DEFAULT = {'enabled': False, 'url': 'https://192.168.0.1/', 'normal_primary': '', 'normal_secondary': '', 'backup_primary': '', 'backup_secondary': ''}
+DEFAULT = {'enabled': False, 'switch_timing': 'power_loss', 'url': 'https://192.168.0.1/', 'normal_primary': '', 'normal_secondary': '', 'backup_primary': '', 'backup_secondary': ''}
 
 def _load():
     try:
@@ -36,6 +36,8 @@ def set_settings(payload):
             raise ValueError('Invalid router setting: ' + key)
         if key != 'password' or value:
             data[key] = value
+    if data['switch_timing'] not in ('power_loss', 'before_stop'):
+        raise ValueError('Invalid DNS switching timing')
     parsed = urlsplit(data['url'])
     if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.path not in ('', '/') or parsed.query or parsed.fragment:
         raise ValueError('Router URL must be HTTPS origin')

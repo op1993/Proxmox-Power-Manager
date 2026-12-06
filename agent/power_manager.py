@@ -900,7 +900,9 @@ def cycle(cfg, dry_run=False):
         except Exception: log.warning('SMART collection failed',exc_info=True)
     router_ready = True
     if not dry_run:
-        router_ready = __import__('router_dns_sync').sync(st['ac_online'])
+        before_stop = not st['ac_online'] and cfg['enabled'] and (
+            st['saved_state'] is not None or st['battery_percent'] <= cfg['sleep_threshold'])
+        router_ready = __import__('router_dns_sync').sync(st['ac_online'],before_stop=before_stop)
     log.info('AC=%s battery=%s%% enabled=%s',st['ac_online'],st['battery_percent'],cfg['enabled'])
     if st['ac_online']:
         if not dry_run:
@@ -917,7 +919,7 @@ def cycle(cfg, dry_run=False):
         return
     if st['saved_state'] is None and st['battery_percent'] > cfg['sleep_threshold']: return
     if not router_ready:
-        log.error('Router DNS backup not confirmed; suspend aborted to preserve network DNS')
+        log.warning('Router DNS backup or grace period pending; guests and host remain running')
         return
     if st['battery_percent'] <= cfg['critical_threshold']:
         critical(cfg, st['battery_percent'], dry_run); return
@@ -1041,6 +1043,8 @@ def process_sleep_test(cfg):
         return False
     if job['phase'] != 'queued' or time.time() - job['requested'] < 10:
         return False
+    if time.time() < job.get('not_before', 0):
+        return True
     report = {key:job[key] for key in ('requested','minutes')}
     save_sleep_test('running', report)
     if time.time() - job['requested'] > max(600,cfg['check_seconds']+60) or STATE.exists():
@@ -1053,7 +1057,12 @@ def process_sleep_test(cfg):
         floor = max(cfg['sleep_threshold'],cfg['minimum_restore_percent'])
         if not on_ac and read_int(cfg['battery_path']) <= floor:
             report['reason'] = 'Заряд недостаточен для теста от батареи'
-        elif not on_ac and not __import__('router_dns_sync').sync(False):
+        elif not __import__('router_dns_sync').sync(on_ac,before_stop=True):
+            wait = __import__('router_dns_sync').backup_wait_remaining()
+            if wait:
+                report.update(not_before=int(time.time())+wait,reason='Резервный DNS применён; ждём перед остановкой гостей')
+                save_sleep_test('queued',report)
+                return True
             report['reason'] = 'Резервный DNS не подтверждён'
         elif not stop_guests(cfg, force=False):
             report['reason'] = 'Часть гостей не удалось штатно остановить'
