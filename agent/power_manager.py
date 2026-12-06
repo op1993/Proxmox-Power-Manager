@@ -346,10 +346,40 @@ def critical(cfg, dry_run=False):
         run('systemctl','poweroff','--no-block',timeout=15)
 
 
+TELEMETRY = STATE.parent / 'telemetry.sqlite3'
+
+def telemetry_db():
+    import sqlite3
+    TELEMETRY.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(TELEMETRY, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(fd)
+    db = sqlite3.connect(TELEMETRY, timeout=3)
+    db.execute('CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, p REAL, w REAL, ac INTEGER)')
+    return db
+
+def record_telemetry(st):
+    from contextlib import closing
+    now = int(time.time())
+    with closing(telemetry_db()) as db, db:
+        db.execute('INSERT OR IGNORE INTO samples VALUES (?,?,?,?)', (now, st['battery_percent'], st['battery_info'].get('power_w'), int(st['ac_online'])))
+        db.execute('DELETE FROM samples WHERE t < ?', (now - 31*86400,))
+
+def read_telemetry(days):
+    from contextlib import closing
+    if type(days) is not int or days not in (1,7,30):
+        raise ValueError('Invalid telemetry range')
+    bucket = {1:60,7:600,30:3600}[days]
+    with closing(telemetry_db()) as db:
+        rows = db.execute('SELECT MAX(t), AVG(p), AVG(w), MIN(ac) FROM samples WHERE t >= ? GROUP BY t / ? ORDER BY MAX(t)', (int(time.time())-days*86400,bucket)).fetchall()
+    return {'samples':[{'t':t*1000,'p':p,'w':w,'ac':ac} for t,p,w,ac in rows]}
+
 def cycle(cfg, dry_run=False):
     if not dry_run:
         __import__('charge_control').tick(cfg)
     st = status(cfg)
+    if not dry_run:
+        try: record_telemetry(st)
+        except Exception: log.warning('Telemetry unavailable', exc_info=True)
     if not dry_run:
         try:
             from power_events import observe
