@@ -511,9 +511,10 @@ function renderSmart() {
  }
 }
 let telemetry=[];let latestStatus=null;let telemetryError='';let telemetryRequest=0;
-async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[],healthHistory=[],coreHistory=[],recoveryHistory=[];smartHistory=[];batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
+async function loadTelemetry(){const id=++telemetryRequest;try{const result=await request('telemetry',{days:Number(el('telemetry-range').value)});if(id!==telemetryRequest)return;telemetry=result.samples||[];gridIntervals=result.grid_intervals||[];gridTransitions=result.grid_transitions||0;sleepCycles=result.sleep_cycles||[];healthHistory=result.health||[];coreHistory=result.cores||[];recoveryHistory=result.recovery||[];smartHistory=result.smart||[];batteryUsage=result.battery_usage||null;telemetryError=''}catch(e){if(id!==telemetryRequest)return;telemetry=[];gridIntervals=[];gridTransitions=0;sleepCycles=[];healthHistory=[];coreHistory=[];recoveryHistory=[];smartHistory=[];batteryUsage=null;telemetryError=e.message}renderSmart();if(latestStatus&&!el('dashboard').hidden)renderInfo(latestStatus)}
 el('telemetry-range').onchange=loadTelemetry;
 let gridIntervals=[],gridTransitions=0,sleepCycles=[];
+let healthHistory=[],coreHistory=[],recoveryHistory=[];
 function renderGridTimeline(root,range){
  const panel=document.createElement('div');panel.className='chart-panel';root.append(panel);
  const h=document.createElement('h3');h.textContent='Доступность электросети';panel.append(h);
