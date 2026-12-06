@@ -271,7 +271,7 @@ function renderHistory(data){
   for(const event of events){
     const item=document.createElement('div');item.className='history-item';
     const kind=event.type+' '+(event.reason||'');
-    item.dataset.component=/ROUTER|DNS/i.test(kind)?'dns':/HDD/i.test(kind)?'hdd':/GUEST|LXC|VM/i.test(kind)?'guests':/AC_|BATTERY|CONSERVATION|SLEEP|WOKE|AC=/i.test(kind)?'power':'system';
+    item.dataset.component=event.component||(/ROUTER|DNS/i.test(kind)?'dns':/HDD/i.test(kind)?'hdd':/GUEST|LXC|VM/i.test(kind)?'guests':/AC_|BATTERY|CONSERVATION|SLEEP|WOKE|AC=/i.test(kind)?'power':'system');
     item.dataset.level=event.level||(event.error||/FAILED|ERROR/.test(event.type)?'ERROR':/THRESHOLD/.test(event.type)?'WARN':'INFO');
     const time=document.createElement('div');time.className='history-time';
     time.textContent=new Date(event.timestamp_ms).toLocaleTimeString('ru-RU');
@@ -363,6 +363,7 @@ el('history-filter')?.addEventListener('input',filterHistory);
 function filterHistory(){const q=(el('history-filter')?.value||'').trim().toLocaleLowerCase(),c=el('log-component').value,l=el('log-level').value;let count=0;for(const item of el('history').querySelectorAll('.history-item')){const match=(c==='all'||item.dataset.component===c)&&(l==='all'||item.dataset.level===l)&&item.textContent.toLocaleLowerCase().includes(q);item.hidden=!match||++count>logLimit}el('log-more').hidden=count<=logLimit}
 for(const id of ['log-component','log-level'])el(id).onchange=()=>{logLimit=100;filterHistory()};
 el('log-more').onclick=()=>{logLimit+=100;filterHistory()};
+el('log-clear').onclick=async()=>{if(!confirm('Удалить журналы Web UI? История агента останется.'))return;try{await request('logs/clear',{});await loadHistory()}catch(e){el('message').textContent=e.message}};
 el('log-export').onclick=()=>{const lines=[...el('history').querySelectorAll('.history-item')].filter(x=>!x.hidden).map(x=>x.innerText);const url=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='ppm-'+el('history-date').value+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 el('password').addEventListener('keydown',e=>{if(e.key==='Enter'&&!el('login').hidden)el('login').click()});
 function renderDisks(){
