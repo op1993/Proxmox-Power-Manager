@@ -44,6 +44,10 @@ def validate(old, changes):
     return new
 
 def execute(action, changes=None):
+    if action == 'telemetry':
+        import power_manager
+        if not isinstance(changes, dict) or set(changes) != {'days'}: raise ValueError('Expected days')
+        return power_manager.read_telemetry(changes['days'])
     if action == 'status':
         proc = subprocess.run(['/usr/bin/python3','/opt/proxmox-power-manager/agent/power_manager.py','status'], capture_output=True, text=True, timeout=25)
         if proc.returncode: raise RuntimeError('Status unavailable')
