@@ -239,9 +239,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200 if result.get('ok') else 502,result)
             if self.path == '/api/router/config':
                 return self.send_json(200, router_settings.set_settings(payload))
-            if self.path == '/api/router/test':
-                if payload: raise ValueError('Test does not accept parameters')
-                proc = subprocess.run(['/usr/bin/node', str(ROOT / 'router_worker.js'), 'test'], capture_output=True, text=True, timeout=75, cwd=ROOT)
+            if self.path in ('/api/router/test', '/api/router/apply'):
+                mode = 'test'
+                if self.path == '/api/router/apply':
+                    if set(payload) != {'mode'} or payload.get('mode') not in ('normal', 'backup'): raise ValueError('Invalid DNS profile')
+                    mode = 'manual-' + payload['mode']
+                elif payload: raise ValueError('Test does not accept parameters')
+                proc = subprocess.run(['/usr/bin/node', str(ROOT / 'router_worker.js'), mode], capture_output=True, text=True, timeout=180, cwd=ROOT)
                 if proc.returncode:
                     return self.send_json(502, {'error': (proc.stderr or 'Router connection failed')[-500:]})
                 return self.send_json(200, json.loads(proc.stdout))
