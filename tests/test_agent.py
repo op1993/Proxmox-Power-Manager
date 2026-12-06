@@ -54,6 +54,7 @@ class AgentTests(unittest.TestCase):
              patch.object(ppm, 'load_config', return_value=cfg), \
              patch.object(ppm, 'ac_online', return_value=True), \
              patch.object(ppm, 'read_int', return_value=80), \
+             patch('router_dns_sync.sync', return_value=True) as dns_sync, \
              patch.object(ppm, 'stop_guests', side_effect=lambda *a, **k: ppm.STATE.touch() or True) as stop, \
              patch.object(ppm, 'restore_guests', side_effect=lambda *a, **k: ppm.STATE.unlink()) as restore, \
              patch.object(ppm, 'suspend_and_measure', return_value={'woke':True,'suspended_seconds':120}) as suspend, \
@@ -65,6 +66,7 @@ class AgentTests(unittest.TestCase):
             current_time.return_value = 1011
             self.assertTrue(ppm.process_sleep_test(cfg))
             self.assertFalse(ppm.process_sleep_test(cfg))
+            dns_sync.assert_called_once_with(True, before_stop=True)
             stop.assert_called_once_with(cfg, force=False)
             suspend.assert_called_once_with(cfg, 2, 'Ручной тест RTC')
             restore.assert_called_once()
@@ -246,7 +248,12 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(p.stat().st_mode & 0o777,0o600)
     def test_ac_return_restores(self):
         cfg=ppm.validate({})
-        with patch.object(ppm,'status',return_value={'ac_online':True,'battery_percent':50,'enabled':True,'saved_state':None,'battery_info':{'status':'Charging'},'charge_control':{'mode':0}}), patch('power_events.observe') as observe, patch('router_dns_sync.sync',return_value=True), patch.object(ppm,'restore_guests') as restore:
+        status = {'ac_online':True,'battery_percent':50,'enabled':True,'saved_state':None,
+                  'battery_info':{'status':'Charging'},'charge_control':{'mode':0}}
+        with patch.object(ppm,'status',return_value=status), patch('power_events.observe') as observe, \
+             patch('router_dns_sync.sync',return_value=True), patch.object(ppm,'restore_guests') as restore, \
+             patch('charge_control.tick'), patch('telegram_notify.weekly_report'), \
+             patch.object(ppm,'record_telemetry'), patch.object(ppm,'collect_smart'):
             ppm.cycle(cfg)
             restore.assert_called_once()
             observe.assert_called_once()
@@ -255,8 +262,10 @@ class AgentTests(unittest.TestCase):
         st={'ac_online':False,'battery_percent':20,'enabled':True,'saved_state':None,
             'battery_info':{'status':'Discharging'},'charge_control':{'mode':0}}
         for duration, expected, event in [(900, True, 'SERVER_WOKE'), (0, False, 'SLEEP_FAILED')]:
-            with self.subTest(duration=duration), \
+            with self.subTest(duration=duration), tempfile.TemporaryDirectory() as directory, \
                  patch.object(ppm, 'status', return_value=st), patch('power_events.observe'), \
+                 patch('charge_control.tick'), patch('battery_info.snapshot', return_value={'capacity_percent':20}), \
+                 patch.object(ppm,'TELEMETRY',Path(directory)/'telemetry.sqlite3'), \
                  patch('power_events.emit') as emit, patch.object(ppm, 'record_telemetry'), \
                  patch.object(ppm, 'stop_guests', return_value=True), \
                  patch.object(ppm, 'ac_online', return_value=False), \
