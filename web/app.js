@@ -355,7 +355,7 @@ function renderHistory(data){
   const titles={AC_LOST:'Электричество отключено',AC_RESTORED:'Электричество восстановлено',
     BATTERY_STATUS:'Изменение состояния зарядки',CONSERVATION_CHANGED:'Режим аккумулятора изменён',
     BATTERY_THRESHOLD:'Достигнут порог заряда',SLEEP_STARTED:'Сервер переходит в сон',
-    SERVER_WOKE:'Сервер проснулся',GUESTS_RESTORED:'Контейнеры восстановлены',
+    SERVER_WOKE:'Сервер проснулся',SLEEP_FAILED:'Сон не состоялся',GUESTS_RESTORED:'Контейнеры восстановлены',
     ROUTER_DNS_APPLIED:'DNS роутера переключён',ROUTER_DNS_FAILED:'Ошибка переключения DNS'};
   const statuses={Charging:'Заряжается',Discharging:'Разряжается',Full:'Полный заряд','Not charging':'Не заряжается'};
   for(const event of events){
@@ -580,7 +580,7 @@ function renderSleepAnalytics(root){
  const seconds=valid.reduce((s,c)=>s+c.elapsed,0),loss=valid.reduce((s,c)=>s+c.before_p-c.after_p,0);
  const fmt=s=>{const m=Math.round(s/60);return Math.floor(m/60)+' ч '+m%60+' мин'};
  add(panel,'p','Циклов: '+sleepCycles.length+' · Время циклов: '+fmt(sleepCycles.reduce((s,c)=>s+c.elapsed,0))+' · Средняя потеря: '+(seconds?(loss*3600/seconds).toFixed(2)+' п.п./ч':'—'));
- add(panel,'small','Потери рассчитаны по повторному замеру, если он доступен. В эту оценку входят первые секунды после пробуждения. Время сна указано до первого замера.');
+ add(panel,'small','Повторный замер включает первые секунды после пробуждения. Расход между снами считается от этого замера до следующего засыпания, если в журнале за этот интервал питание от розетки не отмечено.');
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 800 180');svg.setAttribute('role','img');svg.setAttribute('aria-label','Заряд перед сном и после пробуждения');
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
  const start=sleepCycles[0].t,end=sleepCycles.at(-1).wake,px=t=>45+745*(t-start)/Math.max(1,end-start),py=p=>150-1.4*p;
@@ -589,9 +589,9 @@ function renderSleepAnalytics(root){
  panel.append(svg);add(panel,'small','Оранжевый — до сна · Зелёный — после пробуждения');
  const groups=new Map();for(const c of valid){const g=groups.get(c.planned)||{n:0,seconds:0,loss:0};g.n++;g.seconds+=c.elapsed;g.loss+=c.before_p-c.after_p;groups.set(c.planned,g)}
  for(const [minutes,g] of groups)add(panel,'p','Интервал '+minutes+' мин: '+g.n+' циклов · '+(g.loss*3600/g.seconds).toFixed(2)+' п.п./ч');
- const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);const table=document.createElement('table');wrap.append(table);const header=document.createElement('tr');table.append(header);for(const h of ['Заснул','Проснулся','План','Факт','До сна','Сразу после','Через 8 с','Потеря','Энергия','Сеть после сна'])add(header,'th',h);
+ const wrap=document.createElement('div');wrap.style.overflowX='auto';panel.append(wrap);const table=document.createElement('table');wrap.append(table);const header=document.createElement('tr');table.append(header);for(const h of ['Заснул','Проснулся','План','Факт','До сна','Сразу после','Через 8 с','Потеря','Энергия после сна','Расход между снами','Питание от розетки при пробуждении'])add(header,'th',h);
  const percent=v=>Number.isFinite(v)?v+'%':'—';
- for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',fmt(c.elapsed),percent(c.before_p),percent(c.immediate_p??c.after_p),percent(c.settled_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
+ for(const c of sleepCycles.slice().reverse().slice(0,100)){const row=document.createElement('tr');table.append(row);for(const v of [new Date(c.t*1000).toLocaleString('ru-RU'),new Date(c.wake*1000).toLocaleString('ru-RU'),c.planned+' мин',c.elapsed<1?'Сон не подтверждён':fmt(c.elapsed),percent(c.before_p),percent(c.immediate_p??c.after_p),percent(c.settled_p),Number.isFinite(c.before_p)&&Number.isFinite(c.after_p)?(c.before_p-c.after_p).toFixed(1)+' п.п.':'—',Number.isFinite(c.before_wh)&&Number.isFinite(c.after_wh)?(c.before_wh-c.after_wh).toFixed(2)+' Вт·ч':'—',Number.isFinite(c.between_wh)?c.between_wh.toFixed(2)+' Вт·ч':'—',c.ac===1?'Есть':'Нет'])add(row,'td',v)}
  if(sleepCycles.length>100)add(panel,'small','Показаны последние 100 циклов; график и статистика учитывают весь выбранный период.');
 }
 function renderExtraAnalytics(root){
@@ -628,7 +628,7 @@ function renderExtraAnalytics(root){
  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 180');svg.style.width='100%';svg.setAttribute('role','img');svg.setAttribute('aria-label','Загрузка каждого логического CPU');
  const shape=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
  const px=t=>45+545*(t-start)/(end-start),py=v=>150-1.4*v;
- for(let i=0;i<=4;i++){const y=py(i*25);shape('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=i*25+'%';const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+ for(let i=0;i<=4;i++){const y=py(i*25);shape('line',{x1:45,x2:right,y1:y,y2:y,stroke:'var(--border)'});shape('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=i*25+'%';const t=start+(end-start)*i/4,x=px(t);shape('line',{x1:x,x2:x,y1:10,y2:150,stroke:'var(--border)','stroke-dasharray':'3 3'});shape('text',{x,y:168,'text-anchor':i===0?'start':i===4?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
  const legend=document.createElement('div');legend.style.display='flex';legend.style.flexWrap='wrap';legend.style.gap='12px';
  names.forEach((name,i)=>{const color='hsl('+((i*137.508+210)%360)+' 70% 48%)',rows=coreHistory.filter(p=>p.core===name&&Number.isFinite(p.usage));if(!rows.length)return;let d='',prev=null;for(const p of rows){d+=(prev===null||p.t-prev>gap?'M':'L')+px(p.t)+' '+py(p.usage)+' ';prev=p.t}const group=shape('g',{});shape('path',{d,fill:'none',stroke:color,'stroke-width':2},group);for(const p of rows){const dot=shape('circle',{cx:px(p.t),cy:py(p.usage),r:rows.length>300?1:2.5,fill:color},group);shape('title',{},dot).textContent=name.toUpperCase()+' · '+new Date(p.t).toLocaleString('ru-RU')+' · '+p.usage.toFixed(1)+'%'}const label=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.onchange=()=>{group.style.display=cb.checked?'':'none'};const text=document.createElement('span');text.style.color=color;text.textContent=name.toUpperCase()+' · '+rows.at(-1).usage.toFixed(1)+'%';label.append(cb,text);legend.append(label)});
  corePanel.append(legend,svg);
@@ -757,9 +757,29 @@ function renderTelemetry(root,status){
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 220');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
   const add=(tag,attrs,parent=svg)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n};
   const max=key==='p'?100:Math.max(1,...data.map(x=>x[key])),min=Math.min(0,...data.map(x=>x[key])),span=Math.max(1,max-min);
-  const px=t=>45+545*(t-start)/Math.max(1,end-start),py=v=>190-180*(v-min)/span;
+  const cpuData = key === 'w' ? telemetry.filter(point => Number.isFinite(point.cpu_mhz)) : [];
+  const cpuMax = cpuData.length ? Math.ceil(Math.max(...cpuData.map(point => point.cpu_mhz)) / 400) * 400 : 0;
+  const right = cpuMax ? 545 : 590;
+  const px=t=>45+(right-45)*(t-start)/Math.max(1,end-start),py=v=>190-180*(v-min)/span;
+  if (cpuMax) {
+   const legend = document.createElement('p');
+   legend.textContent = 'Сплошная линия — мощность (левая шкала). Пунктир — частота CPU (правая шкала).';
+   panel.append(legend);
+   for (let i = 0; i <= 4; i++) {
+    add('text',{x:right+5,y:14+i*45,fill:'var(--muted)','font-size':10}).textContent =
+     Math.round(cpuMax * (1-i/4)) + ' МГц';
+   }
+   let previous = null;
+   let path = '';
+   for (const point of telemetry) {
+    if (!Number.isFinite(point.cpu_mhz)) {previous = null; continue}
+    path += (previous && point.t-previous.t<=gap ? 'L' : 'M') + px(point.t) + ' ' + (190-180*point.cpu_mhz/cpuMax) + ' ';
+    previous = point;
+   }
+   add('path',{d:path,fill:'none',stroke:'#d68135','stroke-width':2,'stroke-dasharray':'4 3'});
+  }
   for(const [a,b,state] of gridIntervals){const left=Math.max(start,a),right=Math.min(end,b);if(state===0&&right>left)add('rect',{x:px(left),y:10,width:px(right)-px(left),height:180,fill:'#d97757',opacity:'.12'})}
-  for(let i=0;i<=4;i++){const y=10+i*45;add('line',{x1:45,x2:590,y1:y,y2:y,stroke:'var(--border)'});add('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Math.round(max-i*span/4)+unit}
+  for(let i=0;i<=4;i++){const y=10+i*45;add('line',{x1:45,x2:right,y1:y,y2:y,stroke:'var(--border)'});add('text',{x:0,y:y+4,fill:'var(--muted)','font-size':10}).textContent=Math.round(max-i*span/4)+unit}
   const tickCount=range===1?5:4;
   for(let i=0;i<=tickCount;i++){const t=start+(end-start)*i/tickCount,x=px(t);add('line',{x1:x,x2:x,y1:10,y2:190,stroke:'var(--border)','stroke-dasharray':'3 3'});add('text',{x,y:209,'text-anchor':i===0?'start':i===tickCount?'end':'middle',fill:'var(--muted)','font-size':10}).textContent=new Date(t).toLocaleString('ru-RU',range===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
   let segment=[],prev=null;
@@ -768,11 +788,15 @@ function renderTelemetry(root,status){
   for(const point of data){const dot=add('circle',{cx:px(point.t),cy:py(point[key]),r:data.length>300?1.5:3,fill:'var(--accent)',stroke:'var(--surface)','stroke-width':0.5});add('title',{},dot).textContent=new Date(point.t).toLocaleString('ru-RU')+' · '+(key==='sleep'||key==='remaining'?fmt(point[key]):point[key].toFixed(1)+unit)}
   panel.append(svg);
   addChartInspection(panel, svg, data, title, point => px(point.t), point => py(point[key]),
-   point => point[key].toLocaleString('ru-RU', {maximumFractionDigits: 2}) + unit, 10, 190);
+   point => point[key].toLocaleString('ru-RU', {maximumFractionDigits: 2}) + unit
+    + (key === 'w' && Number.isFinite(point.cpu_mhz) ? ' · ' + Math.round(point.cpu_mhz) + ' МГц' : '')
+    + (key === 'w' && point.cpu_mode ? ' · ' + point.cpu_mode.split(',').join(' / ') : ''), 10, 190);
  }
  const usage = document.createElement('p');
  const formatWh = value => Number.isFinite(value) ? value.toFixed(2) + ' Вт·ч' : 'нет данных';
- usage.textContent = 'Расход при работе от батареи: ' + formatWh(batteryUsage?.awake_wh)
+ const averageW = batteryUsage?.awake_seconds ? batteryUsage.awake_wh * 3600 / batteryUsage.awake_seconds : null;
+ usage.textContent = 'Средняя мощность от батареи в выбранном периоде: ' + (Number.isFinite(averageW) ? averageW.toFixed(2) + ' Вт' : 'нет данных')
+  + ' · Расход при работе от батареи: ' + formatWh(batteryUsage?.awake_wh)
   + ' · Потери во сне: ' + formatWh(batteryUsage?.asleep_wh);
  root.append(usage);
  renderSleepAnalytics(root);

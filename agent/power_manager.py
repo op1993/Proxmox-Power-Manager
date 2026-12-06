@@ -569,6 +569,7 @@ def telemetry_db():
     db.execute('CREATE TABLE IF NOT EXISTS health (t INTEGER PRIMARY KEY, health REAL, full REAL, temperature REAL, ram REAL, load1 REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS recovery (t INTEGER, kind TEXT, guest TEXT, seconds REAL, success INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS hardware (t INTEGER PRIMARY KEY, cpu REAL, fan REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS cpu_modes (t INTEGER PRIMARY KEY, governor TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS cpu_frequency (t INTEGER PRIMARY KEY, mhz REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS cpu_cores (t INTEGER, core TEXT, usage REAL, PRIMARY KEY(t,core))')
     db.execute('CREATE TABLE IF NOT EXISTS battery_temperature (t INTEGER PRIMARY KEY, temperature REAL)')
@@ -592,6 +593,9 @@ def record_telemetry(st, cfg):
         db.execute('INSERT OR REPLACE INTO battery_temperature VALUES (?,?)',(now,battery_temp))
         db.executemany('INSERT OR REPLACE INTO cpu_cores VALUES (?,?,?)',[(now,k,v) for k,v in m['cores'].items()])
         db.execute('INSERT OR REPLACE INTO hardware VALUES (?,?,?)',(now,m['cpu_percent'],m['fan_rpm']))
+        governors = sorted({value for value in st.get('cpu_governors', {}).values() if value})
+        if governors:
+            db.execute('INSERT OR REPLACE INTO cpu_modes VALUES (?,?)', (now, '/'.join(governors)))
         frequency = st.get('cpu_frequency')
         if frequency is not None:
             db.execute('INSERT OR REPLACE INTO cpu_frequency VALUES (?,?)', (now, frequency['average_mhz']))
@@ -613,7 +617,7 @@ def record_telemetry(st, cfg):
                     if cfg['enabled'] and p>0:
                         sleep, low, critical = [remaining*max(0,p-cfg[k])/p for k in ('sleep_threshold','low_threshold','critical_threshold')]
         db.execute('INSERT OR REPLACE INTO estimates VALUES (?,?,?,?,?,?)',(now,remaining,sleep,low,critical,draw))
-        for table in ('samples','estimates','sleep_cycles','sleep_wake_samples','health','recovery','hardware','cpu_cores','cpu_frequency','battery_temperature','smart_history'):
+        for table in ('samples','estimates','sleep_cycles','sleep_wake_samples','health','recovery','hardware','cpu_cores','cpu_frequency','cpu_modes','battery_temperature','smart_history'):
             db.execute('DELETE FROM '+table+' WHERE t < ?', (now - 31*86400,))
 
 def battery_usage(db, since):
@@ -677,7 +681,7 @@ def read_telemetry(days):
         raise ValueError('Invalid telemetry range')
     bucket = {1:60,7:600,30:3600}[days]
     with closing(telemetry_db()) as db:
-        rows = db.execute('SELECT MAX(s.t), AVG(s.p), AVG(s.w), MIN(s.ac), CASE WHEN MAX(s.ac)=0 THEN AVG(e.remaining) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.sleep) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.low) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.critical) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.draw) END FROM samples s LEFT JOIN estimates e ON e.t=s.t WHERE s.t >= ? GROUP BY s.t / ? ORDER BY MAX(s.t)', (int(time.time())-days*86400,bucket)).fetchall()
+        rows = db.execute('SELECT MAX(s.t), AVG(s.p), AVG(s.w), MIN(s.ac), CASE WHEN MAX(s.ac)=0 THEN AVG(e.remaining) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.sleep) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.low) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.critical) END, CASE WHEN MAX(s.ac)=0 THEN AVG(e.draw) END, AVG(f.mhz), GROUP_CONCAT(DISTINCT m.governor) FROM samples s LEFT JOIN estimates e ON e.t=s.t LEFT JOIN cpu_frequency f ON f.t=s.t LEFT JOIN cpu_modes m ON m.t=s.t WHERE s.t >= ? GROUP BY s.t / ? ORDER BY MAX(s.t)', (int(time.time())-days*86400,bucket)).fetchall()
         power_rows = db.execute('SELECT t, ac FROM samples WHERE t >= ? ORDER BY t', (int(time.time())-days*86400,)).fetchall()
         usage = battery_usage(db, int(time.time())-days*86400)
     intervals = []
@@ -715,7 +719,21 @@ def read_telemetry(days):
             cycle['after_p'] = cycle['settled_p'] if cycle['settled_p'] is not None else cycle['immediate_p']
             cycle['after_wh'] = cycle['settled_wh'] if cycle['settled_wh'] is not None else cycle['immediate_wh']
             cycles.append(cycle)
-    return {'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw'),(row[0]*1000,*row[1:]))) for row in rows]}
+        for previous, current in zip(cycles, cycles[1:]):
+            start = previous['settled_at']
+            after = previous['settled_wh']
+            before = current['before_wh']
+            if (start is None or after is None or before is None
+                    or previous['ac'] != 0 or current['ac'] != 0
+                    or previous['elapsed'] < 60 or current['elapsed'] < 60
+                    or start >= current['t'] or before > after):
+                continue
+            observed, on_ac = db.execute(
+                'SELECT COUNT(*), MAX(ac) FROM samples WHERE t BETWEEN ? AND ?',
+                (start, current['t'])).fetchone()
+            if observed and on_ac == 0:
+                current['between_wh'] = after - before
+    return {'battery_usage': usage, 'smart': smart, 'smartctl_available': shutil.which('smartctl') is not None, 'cores': cores, 'recovery': recovery, 'health': health, 'sleep_cycles': cycles, 'grid_intervals': intervals, 'grid_transitions': sum(1 for (t,a),(u,b) in zip(power_rows,power_rows[1:]) if u-t<=180 and a==1 and b==0), 'samples':[dict(zip(('t','p','w','ac','remaining','sleep','low','critical','draw','cpu_mhz','cpu_mode'),(row[0]*1000,*row[1:]))) for row in rows]}
 
 CPU_POLICIES = Path('/sys/devices/system/cpu/cpufreq')
 
@@ -852,15 +870,22 @@ def cycle(cfg, dry_run=False):
         log.warning('Sleep telemetry snapshot unavailable')
     sleep_start = int(time.time())
     sleep_clock = time.clock_gettime(time.CLOCK_BOOTTIME)
+    awake_clock = time.monotonic()
     try:
         run('rtcwake','-m','mem','-s',str(minutes*60),timeout=minutes*60+300)
     except (OSError,subprocess.SubprocessError) as e:
         log.error('Suspend/wake failed: %s',e)
+        failure = (getattr(e, 'stderr', '') or '').strip()
+        __import__('power_events').emit('SLEEP_FAILED', reason=failure[:250] or 'Ошибка команды rtcwake')
+        return False
+    wake = int(time.time())
+    elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - sleep_clock
+    if elapsed - (time.monotonic() - awake_clock) < 1:
+        log.warning('rtcwake returned without a measurable suspend')
+        __import__('power_events').emit('SLEEP_FAILED', reason='rtcwake завершилась без подтверждённого сна')
         return False
     try:
         from contextlib import closing
-        wake = int(time.time())
-        elapsed = time.clock_gettime(time.CLOCK_BOOTTIME)-sleep_clock
         after = __import__('battery_info').snapshot(cfg['battery_path'])
         on_ac = ac_online(cfg)
         if before is not None:

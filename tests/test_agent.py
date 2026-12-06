@@ -12,6 +12,29 @@ ppm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ppm)
 
 class AgentTests(unittest.TestCase):
+    def test_telemetry_aligns_cpu_and_measures_energy_between_sleep_cycles(self):
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(ppm, 'TELEMETRY', Path(directory) / 'telemetry.sqlite3'), \
+             patch.object(ppm.time, 'time', return_value=1000):
+            with closing(ppm.telemetry_db()) as db, db:
+                db.executemany('INSERT INTO sleep_cycles VALUES (?,?,?,?,?,?,?,?,?)', [
+                    (100, 700, 10, 80, 80, 20, 20, 0, 600),
+                    (800, 900, 2, 75, 73, 18.5, 18, 0, 100)])
+                db.execute('INSERT INTO sleep_wake_samples VALUES (100, 708, 77, 19)')
+                db.execute('INSERT INTO samples VALUES (715, 77, 8, 0)')
+                db.execute('INSERT INTO cpu_frequency VALUES (715, 800)')
+                db.execute("INSERT INTO cpu_modes VALUES (715, 'powersave')")
+            telemetry = ppm.read_telemetry(1)
+            self.assertEqual(telemetry['samples'][0]['cpu_mhz'], 800)
+            self.assertEqual(telemetry['samples'][0]['cpu_mode'], 'powersave')
+            self.assertAlmostEqual(telemetry['sleep_cycles'][1]['between_wh'], 0.5)
+            with closing(ppm.telemetry_db()) as db, db:
+                db.execute('INSERT INTO samples VALUES (750, 76, 0, 1)')
+            self.assertNotIn('between_wh', ppm.read_telemetry(1)['sleep_cycles'][1])
+
+
     def test_smart_poll_uses_persisted_daily_interval(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(ppm, 'TELEMETRY', Path(directory) / 'telemetry.sqlite3'), \
