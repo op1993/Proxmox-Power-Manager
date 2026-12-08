@@ -396,7 +396,7 @@ def restore_guests(cfg, allow_test_battery=False):
     if read_int(cfg['battery_path']) < cfg['minimum_restore_percent']:
         log.info('AC available; waiting for minimum battery charge before restore')
         return
-    if cfg['hdd_spindown_enabled']:
+    if cfg['hdd_spindown_enabled'] or saved.get('hdd_sleep_preparation') or hdd_state():
         try: hdd_start(cfg)
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
             log.error('HDD restore failed; guests will not start: %s', exc)
@@ -970,27 +970,35 @@ def cycle(cfg, dry_run=False):
     if ac_online(cfg):
         log.info('AC returned before suspend'); restore_guests(cfg); return
     if cfg['hdd_spindown_enabled']:
-        for attempt in range(1, 4):
-            if ac_online(cfg):
-                restore_guests(cfg); return
-            if read_int(cfg['battery_path']) <= cfg['critical_threshold']:
-                critical(cfg, read_int(cfg['battery_path'])); return
-            try:
-                hdd_stop(cfg)
-                break
-            except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
-                log.warning('HDD preparation attempt %s/3 failed: %s', attempt, exc)
+        saved = state()
+        if saved is None:
+            raise RuntimeError('Missing guest recovery state before HDD preparation')
+        if saved.get('hdd_sleep_preparation') in ('stopped', 'fallback'):
+            log.info('HDD preparation already completed for this outage; skipping disk access')
+        else:
+            outcome = 'fallback'
+            for attempt in range(1, 4):
+                if ac_online(cfg):
+                    restore_guests(cfg); return
+                if read_int(cfg['battery_path']) <= cfg['critical_threshold']:
+                    critical(cfg, read_int(cfg['battery_path'])); return
                 try:
-                    __import__('power_events').emit('HDD_ERROR', reason=f'HDD preparation {attempt}/3: {exc}')
-                except Exception:
-                    log.exception('Cannot record HDD error')
-                if attempt < 3:
-                    time.sleep(10)
-                else:
-                    # Ordinary system suspend does not require manual disk
-                    # spindown or unmount. Never force either operation.
-                    log.warning('HDD retries exhausted; falling back to ordinary suspend')
-                    run('sync', timeout=60)
+                    hdd_stop(cfg)
+                    outcome = 'stopped'
+                    break
+                except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+                    log.warning('HDD preparation attempt %s/3 failed: %s', attempt, exc)
+                    try:
+                        __import__('power_events').emit('HDD_ERROR', reason=f'HDD preparation {attempt}/3: {exc}')
+                    except Exception:
+                        log.exception('Cannot record HDD error')
+                    if attempt < 3:
+                        time.sleep(10)
+                    else:
+                        log.warning('HDD retries exhausted; falling back to ordinary suspend')
+                        run('sync', timeout=60)
+            saved['hdd_sleep_preparation'] = outcome
+            atomic_json(STATE, saved)
         if running_cts() or running_vms():
             log.error('Guests restarted during HDD preparation; suspend aborted')
             return
