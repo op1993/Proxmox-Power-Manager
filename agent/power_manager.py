@@ -305,9 +305,8 @@ def hdd_stop(cfg):
             if mount_source(mountpoint):
                 raise RuntimeError('HDD remounted during spindown: ' + mountpoint) from exc
             verify_hdd_idle(device)
-            log.warning('HDD spindown failed; allowing suspend with idle unmounted disk: %s', exc)
-            __import__('power_events').emit('HDD_ERROR', reason='HDD spindown failed; suspend without spindown: ' + str(exc))
-            continue
+            log.warning('HDD spindown failed; retaining recovery intent for retry: %s', exc)
+            raise
         prepared[device] = {'mountpoint': mountpoint, 'phase': 'stopped'}
         atomic_json(HDD_STATE, prepared)
         log.info('HDD safely stopped: %s (%s)', device, mountpoint)
@@ -971,10 +970,29 @@ def cycle(cfg, dry_run=False):
     if ac_online(cfg):
         log.info('AC returned before suspend'); restore_guests(cfg); return
     if cfg['hdd_spindown_enabled']:
-        try: hdd_stop(cfg)
-        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
-            log.error('HDD stop failed; suspend aborted: %s', exc)
-            __import__('power_events').emit('HDD_ERROR', reason='Подготовка HDD к сну не удалась: ' + str(exc))
+        for attempt in range(1, 4):
+            if ac_online(cfg):
+                restore_guests(cfg); return
+            if read_int(cfg['battery_path']) <= cfg['critical_threshold']:
+                critical(cfg, read_int(cfg['battery_path'])); return
+            try:
+                hdd_stop(cfg)
+                break
+            except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+                log.warning('HDD preparation attempt %s/3 failed: %s', attempt, exc)
+                try:
+                    __import__('power_events').emit('HDD_ERROR', reason=f'HDD preparation {attempt}/3: {exc}')
+                except Exception:
+                    log.exception('Cannot record HDD error')
+                if attempt < 3:
+                    time.sleep(10)
+                else:
+                    # Ordinary system suspend does not require manual disk
+                    # spindown or unmount. Never force either operation.
+                    log.warning('HDD retries exhausted; falling back to ordinary suspend')
+                    run('sync', timeout=60)
+        if running_cts() or running_vms():
+            log.error('Guests restarted during HDD preparation; suspend aborted')
             return
     if ac_online(cfg):
         restore_guests(cfg); return
