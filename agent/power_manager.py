@@ -240,9 +240,26 @@ def disk_identity(device):
     return real
 
 
+def verify_hdd_idle(device):
+    """Refuse to stop a disk with mounted filesystems or active block holders."""
+    real = disk_identity(device)
+    entries = json.loads(run('lsblk', '-J', '-o', 'PATH,TYPE,ROTA,MOUNTPOINTS', real).stdout)['blockdevices']
+    if len(entries) != 1 or entries[0]['type'] != 'disk' or entries[0]['rota'] is not True:
+        raise RuntimeError('Not a rotational disk: ' + device)
+    def check(entry):
+        if any(entry.get('mountpoints') or []):
+            raise RuntimeError('HDD has active mounts or swap: ' + device)
+        if entry['type'] not in ('disk', 'part'):
+            raise RuntimeError('HDD has active block consumers: ' + device)
+        holders = Path('/sys/class/block') / Path(entry['path']).name / 'holders'
+        if not holders.is_dir() or any(holders.iterdir()):
+            raise RuntimeError('HDD has active or unknown block holders: ' + device)
+        for child in entry.get('children') or []:
+            check(child)
+    check(entries[0])
+
+
 def hdd_stop(cfg):
-    # Discovery intentionally requires mounted disks, so it must NOT run again
-    # for a disk we safely unmounted during the previous suspend cycle.
     prepared = hdd_state()
     if not shutil.which('sg_start'):
         raise RuntimeError('Install sg3-utils on the Proxmox host')
@@ -254,24 +271,34 @@ def hdd_stop(cfg):
         if previous is not None:
             if not isinstance(previous, dict) or previous.get('mountpoint') != mountpoint:
                 raise RuntimeError('HDD identity or mountpoint changed: ' + device)
-            if not source:
+            if previous.get('phase', 'stopped') not in ('preparing', 'stopped'):
+                raise RuntimeError('Unknown HDD preparation phase: ' + device)
+            if not source and previous.get('phase', 'stopped') == 'stopped':
+                verify_hdd_idle(device)
                 log.info('HDD already prepared for sleep: %s', device)
                 continue
-            # A reboot may remount a previously prepared disk. Validate it
-            # again before treating the old recovery marker as stale.
+        if source:
             selected_disks({**cfg, 'hdd_disks': [disk]})
-            del prepared[device]
+            run('sync', timeout=60)
+            # Persist recovery intent BEFORE unmount, including across crashes.
+            prepared[device] = {'mountpoint': mountpoint, 'phase': 'preparing'}
             atomic_json(HDD_STATE, prepared)
-        # Validate newly selected disks against the original safe discovery.
-        selected_disks({**cfg, 'hdd_disks': [disk]})
-        if not source:
-            raise RuntimeError('HDD is unmounted without a verified stop record: ' + mountpoint)
-        run('sync', timeout=60)
-        run('umount', mountpoint, timeout=60)
+            run('umount', mountpoint, timeout=60)
+        elif previous is None:
+            # A guest shutdown or external service may have released the mount.
+            # Remount through fstab and validate the selected physical disk
+            # before allowing the normal preparation path on the next attempt.
+            run('mount', mountpoint, timeout=45)
+            selected_disks({**cfg, 'hdd_disks': [disk]})
+            run('sync', timeout=60)
+            prepared[device] = {'mountpoint': mountpoint, 'phase': 'preparing'}
+            atomic_json(HDD_STATE, prepared)
+            run('umount', mountpoint, timeout=60)
         if mount_source(mountpoint):
             raise RuntimeError('HDD still mounted: ' + mountpoint)
+        verify_hdd_idle(device)
         run('sg_start', '--readonly', '--stop', device, timeout=45)
-        prepared[device] = {'mountpoint': mountpoint}
+        prepared[device] = {'mountpoint': mountpoint, 'phase': 'stopped'}
         atomic_json(HDD_STATE, prepared)
         log.info('HDD safely stopped: %s (%s)', device, mountpoint)
     return {'ok': True, 'stopped': len(cfg['hdd_disks'])}
