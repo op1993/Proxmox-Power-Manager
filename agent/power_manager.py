@@ -220,7 +220,7 @@ def mount_source(mountpoint):
 
 
 def hdd_state():
-    """Persist only disks successfully prepared by this manager."""
+    """Persist HDD preparation intent and completed stops."""
     if not HDD_STATE.exists():
         return {}
     data = json.loads(HDD_STATE.read_text())
@@ -243,7 +243,7 @@ def disk_identity(device):
 def verify_hdd_idle(device):
     """Refuse to stop a disk with mounted filesystems or active block holders."""
     real = disk_identity(device)
-    entries = json.loads(run('lsblk', '-J', '-o', 'PATH,TYPE,ROTA,MOUNTPOINTS', real).stdout)['blockdevices']
+    entries = json.loads(run('lsblk', '-J', '--tree', '-o', 'PATH,TYPE,ROTA,MOUNTPOINTS', real).stdout)['blockdevices']
     if len(entries) != 1 or entries[0]['type'] != 'disk' or entries[0]['rota'] is not True:
         raise RuntimeError('Not a rotational disk: ' + device)
     def check(entry):
@@ -297,7 +297,17 @@ def hdd_stop(cfg):
         if mount_source(mountpoint):
             raise RuntimeError('HDD still mounted: ' + mountpoint)
         verify_hdd_idle(device)
-        run('sg_start', '--readonly', '--stop', device, timeout=45)
+        try:
+            run('sg_start', '--readonly', '--stop', device, timeout=45)
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Spindown is optional for system suspend. Only fall back when
+            # the disk is still present and verified idle, with recovery intent.
+            if mount_source(mountpoint):
+                raise RuntimeError('HDD remounted during spindown: ' + mountpoint) from exc
+            verify_hdd_idle(device)
+            log.warning('HDD spindown failed; allowing suspend with idle unmounted disk: %s', exc)
+            __import__('power_events').emit('HDD_ERROR', reason='HDD spindown failed; suspend without spindown: ' + str(exc))
+            continue
         prepared[device] = {'mountpoint': mountpoint, 'phase': 'stopped'}
         atomic_json(HDD_STATE, prepared)
         log.info('HDD safely stopped: %s (%s)', device, mountpoint)
@@ -319,9 +329,10 @@ def hdd_start(cfg):
             # the source. Refuse to clear the recovery marker in that case.
             selected_disks({**cfg, 'hdd_disks': [disk]})
         else:
-            if previous is None:
-                raise RuntimeError('HDD unmounted without a verified stop record: ' + device)
-            run('sg_start', '--readonly', '--start', device, timeout=45)
+            if previous is not None:
+                run('sg_start', '--readonly', '--start', device, timeout=45)
+            # Without a marker, use the administrator's fstab mapping; never
+            # start guests until discovery confirms the configured disk.
             run('mount', mountpoint, timeout=45)
             if not mount_source(mountpoint):
                 raise RuntimeError('Failed to mount: ' + mountpoint)
